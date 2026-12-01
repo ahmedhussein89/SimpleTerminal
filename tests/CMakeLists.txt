@@ -1,11 +1,12 @@
 include(Catch)
 
-add_executable(st_tests core_test.cpp)
+add_executable(st_tests core_test.cpp arena_test.cpp)
+target_sources(st_tests PRIVATE style_test.cpp scrollback_test.cpp grid_test.cpp)
 target_link_libraries(st_tests PRIVATE st_core Catch2::Catch2WithMain)
 st_set_warnings(st_tests)
 catch_discover_tests(st_tests)
 
-add_executable(st_platform_tests log_off_test.cpp)
+add_executable(st_platform_tests memory_test.cpp log_off_test.cpp)
 if(NOT WIN32)
   # Captures fd 2 through a pipe; POSIX only.
   target_sources(st_platform_tests PRIVATE log_test.cpp)
