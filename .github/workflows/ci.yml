@@ -50,6 +50,26 @@ jobs:
           cmake --build --preset linux-clang-tidy
           ctest --preset linux-clang-tidy
 
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM ${{ env.LLVM_VERSION }} (apt.llvm.org)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
+          sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Fuzz the VT parser for 60 s
+        run: scripts/run-fuzz.sh 60
+        env:
+          CXX: clang++-${{ env.LLVM_VERSION }}
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: build/fuzz-artifacts/
+          if-no-files-found: ignore
+
   windows:
     runs-on: windows-latest
     steps:

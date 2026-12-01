@@ -41,6 +41,15 @@
       }
     },
     {
+      "name": "linux-clang-fuzz",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ST_BUILD_FUZZ": "ON",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      }
+    },
+    {
       "name": "linux-clang-tidy",
       "inherits": "linux-base",
       "cacheVariables": {
@@ -63,6 +72,7 @@
     { "name": "linux-clang-debug", "configurePreset": "linux-clang-debug" },
     { "name": "linux-clang-release", "configurePreset": "linux-clang-release" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" },
+    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" },
     { "name": "linux-clang-tidy", "configurePreset": "linux-clang-tidy" },
     { "name": "windows-clang-cl-debug", "configurePreset": "windows-clang-cl-debug" },
     { "name": "windows-clang-cl-release", "configurePreset": "windows-clang-cl-release" }

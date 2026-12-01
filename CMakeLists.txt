@@ -18,3 +18,8 @@ add_subdirectory(src/renderer)
 add_subdirectory(src/app)
 add_subdirectory(tests)
 add_subdirectory(bench)
+
+option(ST_BUILD_FUZZ "Build the libFuzzer targets (preset linux-clang-fuzz)" OFF)
+if(ST_BUILD_FUZZ)
+  add_subdirectory(fuzz)
+endif()
