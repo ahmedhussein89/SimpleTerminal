@@ -6,6 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32)
+  # windows.h defines min/max macros that break std::min/std::max.
+  add_compile_definitions(NOMINMAX)
+endif()
+
 include(cmake/Warnings.cmake)
 include(cmake/Dependencies.cmake)
 
