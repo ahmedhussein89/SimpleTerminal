@@ -57,25 +57,28 @@ Rules for this roadmap:
 
 **Goal:** Run a real shell and get a correct cell grid, with no window.
 
-- [ ] `src/core/` VT parser: Paul Williams DEC/ANSI state machine.
-- [ ] ASCII fast path in the parser for plain printable bytes.
-- [ ] Arena: `memory_reserve` on Linux (`mmap`, once at startup) and a bump
+- [x] `src/core/` VT parser: Paul Williams DEC/ANSI state machine.
+- [x] ASCII fast path in the parser for plain printable bytes.
+- [x] Arena: `memory_reserve` on Linux (`mmap`, once at startup) and a bump
       allocator in `src/core/`. Grid and scrollback storage come from it.
-- [ ] Cell grid with 8–16 byte cells.
-- [ ] Scrollback ring buffer.
-- [ ] Dirty-row tracking in the grid.
-- [ ] Basic handlers: print, CR/LF, cursor moves, erase, scroll regions, SGR.
-- [ ] Linux `Pty`: `posix_openpt`/`forkpty`, `ioctl(TIOCSWINSZ)`, `epoll`.
-- [ ] Errors returned as `std::expected`.
-- [ ] Tiny logger in `src/platform/`: `fmt::format_to_n` into a stack buffer,
+- [x] Cell grid with 8–16 byte cells.
+- [x] Scrollback ring buffer.
+- [x] Dirty-row tracking in the grid.
+- [x] Basic handlers: print, CR/LF, cursor moves, erase, scroll regions, SGR.
+- [x] Linux `Pty`: `posix_openpt`/`forkpty`, `ioctl(TIOCSWINSZ)`, `epoll`.
+- [x] Errors returned as `std::expected`.
+- [x] Tiny logger in `src/platform/`: `fmt::format_to_n` into a stack buffer,
       then `write(2)`. Compile-time log level; disabled levels compile to
       nothing. No logging in the parser hot path.
-- [ ] Headless tool: runs a shell or command, feeds output to the parser,
-      dumps the grid as text.
-- [ ] Recorded byte streams (for example `ls --color`, `vim`, `htop`) with
-      expected grid dumps as golden tests.
+- [x] Headless tool: runs a shell or command, feeds output to the parser,
+      dumps the grid as text. (`st_headless`, Linux only.)
+- [x] Recorded byte streams (for example `ls --color`, `vim`, `htop`) with
+      expected grid dumps as golden tests. (`tests/golden/`, `scripts/record-golden.sh`;
+      ls, vim, less, nano and synthetic streams are done; **htop is outstanding**: it is
+      not installed on the authoring machine, so there is no recording yet.)
 - [ ] Run `vttest` through the headless tool and compare screens.
-- [ ] Parser fuzz target (libFuzzer) with ASan/UBSan.
+- [x] Parser fuzz target (libFuzzer) with ASan/UBSan. (`fuzz/`, `scripts/run-fuzz.sh`;
+      the CI `fuzz` job is unverified until it runs on GitHub.)
 
 **Done when:**
 

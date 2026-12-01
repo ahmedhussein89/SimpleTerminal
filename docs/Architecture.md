@@ -54,23 +54,58 @@ headless (with no window, no GPU and no shell).
   We use the DEC/ANSI state machine designed by Paul Williams. This is the
   same design used by Alacritty's `vte` crate. It is a small table-driven
   state machine with well-known states (ground, escape, CSI, OSC, DCS, ...).
+  `vt_parser.hpp`: `Parser` is plain data; `parser_feed(Parser&, span<const
+  byte>, Sink&)` is a free function template that calls free functions on the
+  Sink through ADL (`vt_print_ascii`, `vt_print_char`, `vt_execute`,
+  `vt_esc_dispatch`, `vt_csi_dispatch`, `vt_osc_dispatch`, `vt_dcs_hook` /
+  `vt_dcs_put` / `vt_dcs_unhook`), checked by the `VtSink` concept. No virtual,
+  no function pointers. The transition table is `constexpr`. The terminal is
+  always in UTF-8 mode: bytes 0x80-0x9F are UTF-8 data, never 8-bit C1
+  controls. The header comment of `vt_parser.hpp` lists every behaviour rule.
 - **ASCII fast path.** Most output is plain printable ASCII. In the ground
   state, the parser scans ahead for a run of printable bytes and writes the
   whole run into the grid in one step. A SIMD version (one CPU instruction
   working on many bytes at once) is optional and comes later.
-- **Cell grid.** A 2D array of cells for the visible screen.
-- **Scrollback as a ring buffer of rows.** A ring buffer is a fixed-size
-  array with a moving start index. Scrolling moves the index; it **never
-  memmoves** row data.
-- **Compact cells, 8–16 bytes each.** A cell holds the codepoint, a style
-  index (foreground, background, attributes) and flags. Full styles are
-  **interned**: each distinct style is stored once in a table, and cells
-  hold a small index into it.
-- **Per-row dirty flags.** When a row changes, its dirty flag is set. The
-  renderer uses these flags for **damage tracking** (knowing which parts of
-  the screen changed since the last frame).
+- **Cell grid.** A 2D array of cells for the visible screen (`grid.hpp`).
+  Rows live in fixed physical slots and a `row_map` maps screen row to slot.
+  Scrolling a region (also a partial one) rotates only the `row_map` entries
+  of that region and blanks the freed rows; cell data is never moved. See
+  section 3 for the API.
+- **Scrollback as a ring buffer of rows** (`scrollback.hpp`). A ring buffer is
+  a fixed-size array with a moving start index. Scrolling moves the index; it
+  **never memmoves** row data. Rows are pushed when they scroll off the top of
+  the screen and read back by age (0 = newest).
+- **Compact cells, 8 bytes each** (`cell.hpp`): `char32_t codepoint`,
+  `uint16_t style` index and `uint16_t flags`. Full styles (foreground,
+  background, attributes) are **interned** in a `StyleTable` (`style.hpp`):
+  each distinct style is stored once and cells hold its 16-bit index. Index 0
+  is the default style. When the table is full, new styles fall back to
+  index 0 and the call reports `overflow`.
+- **Per-row dirty flags.** When a row changes, its dirty flag is set (a
+  full-screen scroll sets one `all_dirty` flag instead). The renderer uses
+  these flags for **damage tracking** (knowing which parts of the screen
+  changed since the last frame) and clears them with `grid_clear_dirty`.
 - **Arena (bump allocator).** Carves the grid and scrollback out of one
   memory block that it is given. It makes no OS calls itself (see section 3).
+- **Terminal (handlers).** `terminal.hpp` holds `struct Terminal`: the main
+  and alternate `Grid`, the scrollback, the style table, tab stops, cursor
+  (row, col, deferred `pending_wrap`), the current SGR style (`pen`, its
+  interned index, and an `erase_style` that keeps only the background),
+  scroll region, saved cursors (one per screen), mode flags, a fixed reply
+  buffer and a title buffer. `Terminal` is itself the parser's `VtSink`: the
+  `vt_*` hooks take `Terminal&`, so `parser_feed(parser, bytes, term)` (or
+  `terminal_feed`) drives it. `terminal_init(term, arena, rows, cols,
+  scrollback_lines)` allocates everything from the arena. Semantics follow
+  xterm (deferred autowrap, BCE erase, region-aware CUU/CUD, IL/DL only
+  inside the region, origin mode). The alternate screen (modes 47, 1047,
+  1049) is a second grid of the same size with no scrollback; 1049 also
+  saves and restores the cursor. Every code point is one cell wide until
+  Phase 5. Replies for the program (DA1, DSR 5 and 6, DECXCPR) are appended
+  to the reply buffer; the app calls `terminal_take_reply` after each feed
+  and writes the bytes to the pty (a reply that does not fit is dropped and
+  counted). OSC 0 and 2 store a truncated title; other OSCs, DCS and
+  charset designation are ignored. `grid_dump_text` (`grid_dump.hpp`) writes
+  a grid as UTF-8 text for the headless tool and the golden tests.
 
 ### 1.2 `platform/` — thin OS layer
 
@@ -121,6 +156,24 @@ show OpenGL on Windows is a bottleneck.
 Owns the main loop. Reserves the arena, then creates the window, pty,
 rasterizer, GPU context and renderer, and connects them. Loads config.
 
+**Headless driver (Linux only for now).** `src/app/headless_run.{hpp,cpp}`
+(library `st_headless_lib`) is the main loop without a window: `headless_run`
+spawns a command in a pty, feeds its output to the parser, writes terminal
+replies (DA, DSR) back to the child, reaps it and dumps the grid as text.
+`headless_replay` feeds a recorded byte buffer to a fresh terminal with no pty
+(deterministic, for golden tests). Both take the arena block and the dump buffer
+from the caller. `st_headless` (`headless_main.cpp`) is the command-line wrapper
+(`--record` saves the raw output, `--replay` reads it back).
+
+**Golden tests.** `tests/golden/<name>.rec` is a raw byte stream (output of a
+real program or a hand-written one) and `<name>.txt` the grid it must give: the
+`st_headless --cursor` dump. `tests/golden_test.cpp` lists the streams (name,
+cols, rows), replays each with `headless_replay` and again in 1-byte and 7-byte
+chunks, and compares exactly. The dump has text and cursor only, no styles. The
+expected `.txt` files are reviewed by hand and cross-checked against tmux
+(`scripts/crosscheck-golden.sh`, manual); they are never regenerated blindly.
+`scripts/record-golden.sh` re-records the `.rec` files from the real programs.
+
 ---
 
 ## 2. Platform interfaces
@@ -147,16 +200,37 @@ All interfaces follow the same rules:
 
 ```cpp
 // src/platform/pty.hpp  (same on every OS)
-struct PtyConfig { std::string_view shell; uint16_t cols, rows; };
+struct PtyConfig {
+  std::string_view shell;                  // empty = $SHELL, else /bin/sh; no '/' = look up in PATH
+  std::span<const std::string_view> args;  // after argv[0]; at most 31 args, all strings within 4 KiB
+  uint16_t cols = 80, rows = 24;
+};
 
-struct Pty { std::uintptr_t handles[4]; int child_pid; };  // fds / HANDLEs / HPCON; cast in the .cpp
+// Owns the pty and the child. Linux: handles[0] = master fd, handles[1] = epoll fd.
+// Destructor (and pty_close) kills and reaps a still-running child. Not copyable or movable.
+struct Pty { std::array<std::uintptr_t, 4> handles; int child_pid = -1; };  // fds / HANDLEs / HPCON; cast in the .cpp
 
+// TERM=xterm-256color. A program that cannot be executed is exit code 127 from
+// pty_wait_child, not an error here. Closes `out` first if it is open.
 std::expected<void, std::error_code> pty_spawn(Pty& out, const PtyConfig& cfg);
-std::expected<size_t, std::error_code> pty_read(Pty& p, std::span<std::byte> buf);   // blocking, IO thread
-std::expected<size_t, std::error_code> pty_write(Pty& p, std::span<const std::byte> buf);
-std::expected<void, std::error_code> pty_resize(Pty& p, uint16_t cols, uint16_t rows);
+// Non-blocking: bytes read, 0 at end of file, errc::resource_unavailable_try_again if no data yet.
+std::expected<size_t, std::error_code> pty_read(Pty& pty, std::span<std::byte> buf);
+// Non-blocking: bytes written (may be partial); full buffer = resource_unavailable_try_again.
+std::expected<size_t, std::error_code> pty_write(Pty& pty, std::span<const std::byte> buf);
+std::expected<void, std::error_code> pty_resize(Pty& pty, uint16_t cols, uint16_t rows);
+// Waits until pty_read would not block (data or EOF); timeout_ms < 0 = forever.
+// false on timeout or when interrupted by a signal. This is where the IO thread sleeps (epoll).
+std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms);
+// Waits for the child and reaps it: exit code, or 128 + signal. errc::timed_out on timeout;
+// a second call after success gives errc::no_child_process.
+std::expected<int, std::error_code> pty_wait_child(Pty& pty, int timeout_ms);
+void pty_close(Pty& pty) noexcept;   // close, kill (SIGKILL) and reap if needed; safe to call twice
 // pty_linux.cpp / pty_win32.cpp
 ```
+
+`pty_read` never blocks; the IO thread loops on `pty_wait_readable` and then
+`pty_read` until it reports "try again". The Windows ConPTY backend is not
+implemented yet; how it fits this non-blocking contract is still open.
 
 ### 2.2 Window (sketch)
 
@@ -250,7 +324,8 @@ std::expected<void, std::error_code> thread_join(Thread& t);
 ```cpp
 // src/platform/memory.hpp
 // Called once at startup. mmap on Linux, VirtualAlloc on Windows.
-std::expected<std::span<std::byte>, std::error_code> memory_reserve(size_t bytes);
+std::expected<std::span<std::byte>, std::error_code> memory_reserve(size_t bytes) noexcept;
+void memory_release(std::span<std::byte> block) noexcept;
 ```
 
 ### 2.7 Log
@@ -269,8 +344,15 @@ no-OOP rules.
 
 ```cpp
 // src/platform/log.hpp
-void log_write(std::string_view line);  // write(2) / WriteFile
+void log_write(std::string_view line) noexcept;  // write(2) / WriteFile
+// ST_LOG_DEBUG / _INFO / _WARN / _ERROR("fmt {}", args...) -> log_message(level, fmt, args...)
 ```
+
+CMake sets `ST_LOG_LEVEL` (cache var `ST_LOG_LEVEL`: DEBUG, INFO, WARN, ERROR,
+OFF; empty means DEBUG in Debug builds, INFO otherwise). A disabled level
+expands to `((void)0)`, so its arguments are not evaluated. A line is cut at
+512 bytes. The `ST_LOG_*` macros are allowed in `.clang-tidy`
+(`cppcoreguidelines-macro-usage.AllowedRegexp`).
 
 These sketches show shape and style. Exact members will change as code is
 written.
@@ -301,9 +383,55 @@ allocation after initialization" rule (NASA/JPL Power of Ten, rule 3).
 
 ```cpp
 // src/core/arena.hpp
-struct Arena { std::span<std::byte> mem; size_t used; };
-std::expected<std::span<std::byte>, std::error_code> arena_alloc(Arena& a, size_t bytes, size_t align);
+struct Arena { std::byte* base; size_t size; size_t used; };
+void arena_init(Arena& a, std::span<std::byte> block) noexcept;
+std::expected<void*, std::error_code> arena_alloc(Arena& a, size_t bytes, size_t align) noexcept;
+template<typename T>   // trivial T only; fails with value_too_large if count * sizeof(T) overflows
+std::expected<std::span<T>, std::error_code> arena_alloc_array(Arena& a, size_t count) noexcept;
+size_t arena_mark(const Arena& a) noexcept;
+void arena_reset_to(Arena& a, size_t mark) noexcept;   // give back everything after `mark`
+void arena_reset(Arena& a) noexcept;
 ```
+
+**Grid, scrollback and styles (`src/core/{cell,style,scrollback,grid}.hpp`).**
+All storage is allocated from the arena at init; nothing is allocated later.
+Init functions return `std::expected<void, std::error_code>`: `invalid_argument`
+for a zero size, `not_enough_memory` when the arena is full (the arena is left
+as it was).
+
+```cpp
+struct Cell { char32_t codepoint; uint16_t style; uint16_t flags; };   // 8 bytes, trivial
+Cell blank_cell(uint16_t style);
+
+struct StyleTable;  struct StyleRef { uint16_t index; bool overflow; };
+expected<void, error_code> style_table_init(StyleTable&, Arena&, uint32_t capacity /* 1..65536 */);
+StyleRef style_intern(StyleTable&, const Style&);   // dedup; full table -> {0, overflow=true}
+const Style& style_get(const StyleTable&, uint16_t index);
+
+struct Scrollback;  // capacity rows of fixed `cols`; capacity 0 = off; block is not touched at init
+expected<void, error_code> scrollback_init(Scrollback&, Arena&, uint32_t capacity, uint32_t cols);
+void scrollback_push(Scrollback&, span<const Cell> row);     // evicts the oldest when full
+span<const Cell> scrollback_row(const Scrollback&, uint32_t age);   // 0 = newest; empty if age >= count
+
+struct Grid;
+expected<void, error_code> grid_init(Grid&, Arena&, uint32_t rows, uint32_t cols);
+span<Cell> grid_row(Grid&, uint32_t row);
+void grid_put(Grid&, row, col, char32_t cp, uint16_t style, uint16_t flags = 0);
+void grid_erase_cells(Grid&, row, col_begin, col_end, style);   // [begin, end)
+void grid_erase_rows(Grid&, row_begin, row_end, style);
+void grid_scroll_up(Grid&, Scrollback*, top, bottom, n, style);  // region [top, bottom); feeds scrollback if top == 0
+void grid_scroll_down(Grid&, top, bottom, n, style);
+void grid_insert_lines / grid_delete_lines(Grid&, row, bottom, n, style);
+void grid_insert_chars / grid_delete_chars(Grid&, row, col, n, style);
+bool grid_row_dirty(const Grid&, row);  size_t grid_dirty_rows(const Grid&, span<uint32_t> out);
+void grid_mark_dirty(Grid&, row);       void grid_clear_dirty(Grid&);
+```
+
+Out-of-range positions and `n == 0` are no-ops; callers (the VT handlers) clamp.
+**Resize** re-creates the grid: take `arena_mark` before `grid_init`, then
+`arena_reset_to(mark)` and init again with the new size. Content and
+scrollback are not carried over until reflow is built (Roadmap Phase 5). Put
+the style table before the mark so its indices stay valid.
 
 **Where other storage goes.**
 

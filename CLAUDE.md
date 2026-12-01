@@ -112,6 +112,10 @@ ctest --preset linux-clang-debug
 build/linux-clang-debug/bench/st_bench    # micro-benchmarks, not in ctest
 scripts/check-format.sh                   # clang-format --dry-run --Werror
 scripts/check-banned.sh                   # banned identifiers in src/
+build/linux-clang-debug/src/app/st_headless [--cols N] [--rows N] [--record F | --replay F] [--cursor] [--] cmd args...
+                                          # runs cmd in a pty, prints the grid as text (Linux)
+scripts/run-fuzz.sh [seconds]             # builds preset linux-clang-fuzz, fuzzes the VT parser (default 60)
+scripts/record-golden.sh [name...]         # re-records tests/golden/*.rec; review the new dump, then update the .txt
 ```
 
 {fmt} and Catch2 are fetched by CMake (`cmake/Dependencies.cmake`, pinned
