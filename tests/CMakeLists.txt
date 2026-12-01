@@ -19,3 +19,11 @@ target_link_libraries(st_platform_tests PRIVATE st_core st_platform Catch2::Catc
 st_set_warnings(st_platform_tests)
 catch_discover_tests(st_platform_tests)
 
+if(NOT WIN32)
+  # Runs real commands through the headless driver; POSIX only.
+  add_executable(st_headless_tests headless_test.cpp)
+  target_link_libraries(st_headless_tests PRIVATE st_headless_lib Catch2::Catch2WithMain)
+  st_set_warnings(st_headless_tests)
+  catch_discover_tests(st_headless_tests)
+
+endif()
