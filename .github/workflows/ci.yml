@@ -2,27 +2,53 @@ name: ci
 
 on:
   push:
+    branches: [main, master]
   pull_request:
+
+env:
+  LLVM_VERSION: 22
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y clang clang-format ninja-build
-      - run: scripts/check-format.sh
+      - name: Install LLVM ${{ env.LLVM_VERSION }} (apt.llvm.org)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
+          sudo apt-get install -y --no-install-recommends \
+            clang-format-${{ env.LLVM_VERSION }} ninja-build
+      - name: Format check
+        run: scripts/check-format.sh
+        env:
+          CLANG_FORMAT: clang-format-${{ env.LLVM_VERSION }}
       - run: scripts/check-banned.sh
+      # The presets default to clang++; the command-line -D pins the version.
       - name: Debug build and test
         run: |
-          cmake --preset linux-clang-debug
+          cmake --preset linux-clang-debug -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
           cmake --build --preset linux-clang-debug
           ctest --preset linux-clang-debug
       - name: ASan + UBSan build and test
         run: |
-          cmake --preset linux-clang-asan
+          cmake --preset linux-clang-asan -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
           cmake --build --preset linux-clang-asan
           ctest --preset linux-clang-asan
+
+  clang-tidy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang + clang-tidy ${{ env.LLVM_VERSION }} (apt.llvm.org)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
+          sudo apt-get install -y --no-install-recommends \
+            clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Build with clang-tidy (findings fail the build)
+        run: |
+          cmake --preset linux-clang-tidy -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          cmake --build --preset linux-clang-tidy
+          ctest --preset linux-clang-tidy
 
   windows:
     runs-on: windows-latest
