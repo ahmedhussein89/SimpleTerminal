@@ -16,6 +16,10 @@
 //    feeds the scrollback; the alternate screen has none.
 //  - Erased and scrolled-in cells take the current background colour only
 //    (`erase_style`), as in xterm's BCE.
+//  - Charsets: ESC ( ) * + designate G0-G3 (ASCII, UK, DEC special graphics); SO/SI
+//    shift GL between G1 and G0. Only printable ASCII is translated (to Unicode box
+//    drawing for DEC graphics); DECSC/DECRC save and restore the designations and the
+//    shift. No single shifts (ESC N / O), no locking shifts G2/G3 (ESC n / o).
 //  - Wide characters are Phase 5: every code point is one cell wide for now.
 //  - Anything not listed in terminal.cpp is ignored without effect.
 //
@@ -53,9 +57,23 @@ struct TerminalModes {
   bool newline = false;            // LNM, 20: LF also does CR
 };
 
+// Character sets that can be designated to G0-G3 (ESC ( ) * + final).
+enum class Charset : std::uint8_t {
+  Ascii,          // 'B' (the default)
+  Uk,             // 'A': '#' is the pound sign
+  DecGraphics,    // '0': DEC special graphics, 0x5F-0x7E print as Unicode line drawing
+};
+
+// G0-G3 and the one that GL (printable ASCII) currently shows: SO selects G1, SI G0.
+struct CharsetState {
+  std::array<Charset, 4> designated{};
+  std::uint8_t gl = 0;
+};
+
 // What DECSC saves (one slot per screen, as in xterm).
 struct SavedCursor {
   Style pen;
+  CharsetState charset;
   std::uint32_t row = 0;
   std::uint32_t col = 0;
   bool pending_wrap = false;
@@ -82,6 +100,8 @@ struct Terminal {
   std::uint16_t style = 0;          // style_intern(pen), written to printed cells
   std::uint16_t erase_style = 0;    // pen's background only, used to blank cells
   char32_t last_char = 0;           // for REP; 0 = none yet
+
+  CharsetState charset;    // G0-G3 and the GL shift
 
   std::array<SavedCursor, 2> saved{};    // [0] main screen, [1] alternate screen
   TerminalModes modes;

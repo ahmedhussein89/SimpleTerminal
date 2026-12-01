@@ -79,7 +79,8 @@ Rules for this roadmap:
 - [x] Run `vttest` through the headless tool and compare screens. (Menu tests 1, 2, 3, 4, 6, 8
       run through a pty driver and compared with tmux. Known gaps, all unimplemented
       features and not parser bugs: DECCOLM (`CSI ? 3 h/l`, the 132-column screens), charset
-      designation and SO/SI (test 3, and the line-drawing rows in test 2 screen 14), DECDWL/DECDHL
+      designation and SO/SI (test 3, and the line-drawing rows in test 2 screen 14; done in the
+      Phase 2 charset task), DECDWL/DECDHL
       (test 4), secondary and tertiary DA and DECREQTPARM (test 6). Keyboard and VT52 not run.)
 - [x] Parser fuzz target (libFuzzer) with ASan/UBSan. (`fuzz/`, `scripts/run-fuzz.sh`;
       the CI `fuzz` job is unverified until it runs on GitHub.)
@@ -105,6 +106,18 @@ Rules for this roadmap:
 
 **Goal:** Show the grid in a real window on Linux and type into the shell.
 
+- [x] Charset designation and SO/SI: `ESC ( ) * +` designate G0-G3 (at least
+      ASCII `B` and DEC special graphics `0` line-drawing), SO/SI (0x0E/0x0F)
+      shift, applied in the `src/core/` terminal and parser. Line-drawing
+      glyphs (`q x l k m j` etc.) map to Unicode box drawing. Add Catch2 tests
+      and a golden stream. Done when vttest menu 3 charset screens match
+      tmux/xterm intent (including the save/restore-cursor screen) and the
+      tests pass. (vttest 2.7 through a pty driver, replayed with `st_headless`: menu 3 item 8
+      (VT100 character sets: ASCII, British, DEC graphics rows for SI/G0 and SO/G1) and item 9
+      (SI/SO) are correct; the test 2 "SAVE/RESTORE CURSOR" screen is correct (DECRC restores
+      G0). The golden stream `charsets` was cross-checked with tmux for layout and cursor (tmux
+      prints the raw `lqk` for graphics cells). Single and locking shifts, ESC N/O/n/o, are
+      intentionally not implemented.)
 - [ ] xcb X11 window: create, map, expose, close, resize events.
 - [ ] `GpuContext`: OpenGL 3.3 core via GLX or EGL.
 - [ ] `FontRasterizer`: FreeType + fontconfig, one monospace font.

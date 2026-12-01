@@ -43,6 +43,9 @@
 //   cursor_save_alt  xterm keeps one DECSC slot per screen and 1049 saves into the main
 //                    one (as core/terminal.hpp says); tmux has a single DECSC slot.
 //                    Ambiguous between terminals: this locks in our xterm-style choice.
+//   charsets         tmux's capture-pane prints the raw characters of DEC graphics cells
+//                    (`lqk` where we show box drawing). The layout and the cursor are equal;
+//                    the translation was checked against the xterm table by hand.
 
 #ifndef ST_GOLDEN_DIR
 #  error "ST_GOLDEN_DIR must point at tests/golden (set in tests/CMakeLists.txt)"
@@ -80,6 +83,7 @@ constexpr auto kStreams = std::to_array<Stream>({
     {.name = "cursor_save_restore", .cols = 30, .rows = 14},
     {.name = "cursor_save_alt", .cols = 30, .rows = 8},
     {.name = "erase_modes", .cols = 20, .rows = 10},
+    {.name = "charsets", .cols = 40, .rows = 10},
 });
 
 constexpr std::size_t kDumpBytes = std::size_t{1} << 16U;

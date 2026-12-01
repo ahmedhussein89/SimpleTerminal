@@ -317,3 +317,14 @@ synth erase_modes \
 '\033[7;5H\033[0J'\
 '\033[44m\033[9;1H\033[1;1H\033[1J\033[1;1H.'\
 '\033[0m\033[10;1H\033[5;5H\033[4X.'
+
+# Charset designation, SO/SI and DECSC/DECRC of the charset state (DEC special graphics).
+synth charsets \
+'\033[2J\033[H\033(0lqqwqqk\033(B plain\r\n'\
+'\033(0x  x  x\033(B abc\r\n'\
+'\033(0tqqnqqu\r\nx  x  x\r\nmqqvqqj\033(B\r\n'\
+'a\033)0\016lqk\017 b\033)B\016lqk\017\r\n'\
+'\033(0\0337\033(Bplain \0338q\033(B\r\n'\
+'\033(0\033[8;1H`abfghijklmnopqrstuvwxyz{|}~\033(B'\
+'\033[9;1H\033(0 _\033(B_ x'
+

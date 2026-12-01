@@ -935,6 +935,129 @@ TEST_CASE("random input never breaks the invariants", "[terminal][robust]") {
   }
 }
 
+TEST_CASE("charsets: DEC special graphics maps to box drawing", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(0lqwqk\r\nx x\r\nmqvqj\033(B lqk");
+  expect_eq(dump(rig),
+            "\xe2\x94\x8c\xe2\x94\x80\xe2\x94\xac\xe2\x94\x80\xe2\x94\x90\n"
+            "\xe2\x94\x82 \xe2\x94\x82\n"
+            "\xe2\x94\x94\xe2\x94\x80\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x98 lqk");
+  // Characters outside 0x5F-0x7E stay as they are while graphics is active.
+  feed(rig, "\033[H\033(0A1\x7f~`_a");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'A');
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'1');
+  expect_eq(cell_at(rig, 0, 2).codepoint, U'·');
+  expect_eq(cell_at(rig, 0, 3).codepoint, U'◆');
+  expect_eq(cell_at(rig, 0, 4).codepoint, U' ');
+  expect_eq(cell_at(rig, 0, 5).codepoint, U'▒');
+}
+
+TEST_CASE("charsets: SO and SI shift between G1 and G0", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig,
+       "a\x0e"
+       "q"
+       "\x0f"
+       "q\033)0\x0e"
+       "x\x0f"
+       "x");    // G1 is not graphics yet for the first q
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'a');
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'q');    // SO with G1 = ASCII
+  expect_eq(cell_at(rig, 0, 2).codepoint, U'q');
+  expect_eq(cell_at(rig, 0, 3).codepoint, U'│');
+  expect_eq(cell_at(rig, 0, 4).codepoint, U'x');
+
+  // G0 graphics, G1 ASCII: SO selects ASCII, SI goes back.
+  feed(rig, "\033[2;1H\033(0\033)Bq\x0eq\x0fq");
+  expect_eq(cell_at(rig, 1, 0).codepoint, U'─');
+  expect_eq(cell_at(rig, 1, 1).codepoint, U'q');
+  expect_eq(cell_at(rig, 1, 2).codepoint, U'─');
+}
+
+TEST_CASE("charsets: designating G2 and G3 does not change GL; unknown finals are ignored", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033*0\033+0q\033(Zq\033(Bq");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'q');
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'q');
+  expect_eq(cell_at(rig, 0, 2).codepoint, U'q');
+  expect(rig.term.charset.designated.at(2) == st::Charset::DecGraphics);
+  expect(rig.term.charset.designated.at(3) == st::Charset::DecGraphics);
+  expect(rig.term.charset.designated.at(0) == st::Charset::Ascii);
+}
+
+TEST_CASE("charsets: alternate character ROM sets 1 and 2 act as ASCII and graphics", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(2q\033(1q");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'\u2500');
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'q');
+}
+
+TEST_CASE("charsets: UK maps # to the pound sign", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(A#a\033(B#");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'£');
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'a');
+  expect_eq(cell_at(rig, 0, 2).codepoint, U'#');
+}
+
+TEST_CASE("charsets: DECSC and DECRC save and restore designations and the shift", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(0\033)B\0337");    // saved: G0 graphics, GL = G0
+  feed(rig, "\033(B\033)0\x0e");     // now G0 ASCII, G1 graphics, GL = G1
+  feed(rig, "\033[1;1Hq");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'─');
+  feed(rig, "\0338q");
+  expect(rig.term.charset.gl == 0);
+  expect(rig.term.charset.designated.at(0) == st::Charset::DecGraphics);
+  expect(rig.term.charset.designated.at(1) == st::Charset::Ascii);
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'─');
+
+  // Save with the shift active, restore after SI.
+  feed(rig, "\033[2;1H\033)0\x0e\0337\x0f\033(B\0338q");
+  expect(rig.term.charset.gl == 1);
+  expect_eq(cell_at(rig, 1, 0).codepoint, U'─');
+
+  // DECRC with nothing saved gives ASCII.
+  Rig fresh;
+  init_rig(fresh, 3, 20, 1);
+  feed(fresh, "\033(0\x0e\0338q");
+  expect_eq(cell_at(fresh, 0, 0).codepoint, U'q');
+}
+
+TEST_CASE("charsets: soft and hard reset restore ASCII", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(0\033)0\x0e\033[!pq");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'q');
+  feed(rig, "\033(0\033)0\x0e\033cq");
+  expect_eq(cell_at(rig, 0, 0).codepoint, U'q');
+}
+
+TEST_CASE("charsets: REP repeats the translated character", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 20);
+  feed(rig, "\033(0q\033[3b");
+  expect_eq(dump(rig), "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\n\n");
+}
+
+TEST_CASE("charsets: non-ASCII input is not translated and graphics wraps like text", "[terminal][charset]") {
+  Rig rig;
+  init_rig(rig, 3, 4);
+  feed(rig, "\033(0q\xc3\xa9qqqq");
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'é');
+  expect_eq(cell_at(rig, 1, 0).codepoint, U'─');
+  expect_eq(cursor(rig), Pos{1, 2});
+}
+
+
+}
+
 TEST_CASE("grid_dump_text", "[terminal][dump]") {
   Rig rig;
   init_rig(rig, 3, 6);

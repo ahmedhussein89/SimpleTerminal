@@ -9,12 +9,12 @@
 namespace st {
 
 // Handled sequences (everything else is ignored):
-//   C0    BS HT LF VT FF CR (BEL, SO, SI and the rest are ignored)
-//   ESC   7 8 c D E M H, ESC # 8
+//   C0    BS HT LF VT FF CR SO SI (BEL and the rest are ignored)
+//   ESC   7 8 c D E M H, ESC # 8, ESC ( ) * + A B 0 1 2 (charset designation)
 //   CSI   @ A B C D E F G H I J K L M P S T X Z ` a b c d e f g h l m n r s u,
 //         CSI ! p (DECSTR), CSI ? h / l / n
 //   OSC   0 and 2 (title)
-// Not supported: charset designation (ESC ( 0), 8-bit C1, DECCOLM, left/right
+// Not supported: other charsets, single shifts, 8-bit C1, DECCOLM, left/right
 // margins, mouse and focus modes, DA2, XTVERSION, wide characters.
 
 namespace {
@@ -36,6 +36,8 @@ constexpr std::size_t kExtRgbLen = 4;         // 2;r;g;b
 constexpr std::size_t kExtRgbSpaceLen = 5;    // 2:colourspace:r:g:b
 constexpr unsigned char kUtf8ContMask = 0xC0;
 constexpr unsigned char kUtf8ContBits = 0x80;
+constexpr char kShiftOut = '\x0E';    // SO: GL shows G1
+constexpr char kShiftIn = '\x0F';     // SI: GL shows G0
 
 namespace erase {
 inline constexpr std::uint32_t kToEnd = 0;
@@ -162,14 +164,19 @@ void cursor_back(Terminal& term, std::uint32_t cnt) noexcept {
 }
 
 void save_cursor(Terminal& term) noexcept {
-  term.saved.at(term.alt_active ? 1 : 0) = {
-      .pen = term.pen, .row = term.cursor_row, .col = term.cursor_col, .pending_wrap = term.pending_wrap, .origin = term.modes.origin};
+  term.saved.at(term.alt_active ? 1 : 0) = {.pen = term.pen,
+                                            .charset = term.charset,
+                                            .row = term.cursor_row,
+                                            .col = term.cursor_col,
+                                            .pending_wrap = term.pending_wrap,
+                                            .origin = term.modes.origin};
 }
 
 void restore_cursor(Terminal& term) noexcept {
   const SavedCursor& slot = term.saved.at(term.alt_active ? 1 : 0);
   term.pen = slot.pen;
   apply_pen(term);
+  term.charset = slot.charset;
   term.modes.origin = slot.origin;
   cursor_set(term, slot.row, slot.col);
   term.pending_wrap = slot.pending_wrap;
@@ -277,6 +284,58 @@ void write_run(Terminal& term, std::span<const char> run) noexcept {
   if(term.cursor_col >= term.cols) {
     term.cursor_col = term.cols - 1;
     term.pending_wrap = term.modes.autowrap;
+  }
+}
+
+// DEC special graphics for 0x5F-0x7E (xterm's Unicode mapping).
+constexpr std::array<char32_t, 0x20> kDecGraphics = {
+    U' ',      U'\u25C6', U'\u2592', U'\u2409', U'\u240C', U'\u240D', U'\u240A', U'\u00B0',    // _ ` a b c d e f
+    U'\u00B1', U'\u2424', U'\u240B', U'\u2518', U'\u2510', U'\u250C', U'\u2514', U'\u253C',    // g h i j k l m n
+    U'\u23BA', U'\u23BB', U'\u2500', U'\u23BC', U'\u23BD', U'\u251C', U'\u2524', U'\u2534',    // o p q r s t u v
+    U'\u252C', U'\u2502', U'\u2264', U'\u2265', U'\u03C0', U'\u2260', U'\u00A3', U'\u00B7',    // w x y z { | } ~
+};
+constexpr char kDecGraphicsFirst = '_';
+constexpr char kDecGraphicsLast = '~';
+
+// The code point that printable ASCII `chr` shows in `set`.
+char32_t charset_map(Charset set, char chr) noexcept {
+  if(set == Charset::DecGraphics && chr >= kDecGraphicsFirst && chr <= kDecGraphicsLast) {
+    return kDecGraphics.at(static_cast<std::size_t>(chr - kDecGraphicsFirst));
+  }
+  if(set == Charset::Uk && chr == '#') {
+    return U'\u00A3';
+  }
+  return static_cast<char32_t>(static_cast<unsigned char>(chr));
+}
+
+Charset charset_active(const Terminal& term) noexcept {
+  return term.charset.designated.at(term.charset.gl);
+}
+
+// Designation by `ESC <slot> <final>`; an unknown final leaves the slot as it was.
+void designate_charset(Terminal& term, char slot, char final) noexcept {
+  std::size_t index = 3;    // '+'
+  if(slot == '(') {
+    index = 0;
+  } else if(slot == ')') {
+    index = 1;
+  } else if(slot == '*') {
+    index = 2;
+  }
+  switch(final) {
+  case 'B':
+  case '1':    // alternate character ROM, standard characters: ASCII as in xterm
+    term.charset.designated.at(index) = Charset::Ascii;
+    break;
+  case 'A':
+    term.charset.designated.at(index) = Charset::Uk;
+    break;
+  case '0':
+  case '2':    // alternate character ROM, special graphics: same glyphs as '0' in xterm
+    term.charset.designated.at(index) = Charset::DecGraphics;
+    break;
+  default:
+    break;
   }
 }
 
@@ -414,6 +473,7 @@ void soft_reset(Terminal& term) noexcept {
   term.scroll_top = 0;
   term.scroll_bottom = term.rows;
   term.saved = {};
+  term.charset = CharsetState{};
   term.pending_wrap = false;
   term.last_char = 0;
 }
@@ -990,6 +1050,14 @@ void vt_print_ascii(Terminal& term, std::span<const char> run) noexcept {
   if(run.empty()) {
     return;
   }
+  if(const Charset set = charset_active(term); set != Charset::Ascii) {
+    // Slow path: one translated code point per character.
+    for(const char chr : run) {
+      term.last_char = charset_map(set, chr);
+      put_codepoint(term, term.last_char);
+    }
+    return;
+  }
   term.last_char = static_cast<char32_t>(static_cast<unsigned char>(run.back()));
   while(!run.empty()) {
     wrap_if_pending(term);
@@ -1038,6 +1106,12 @@ void vt_execute(Terminal& term, char ctrl) noexcept {
     term.cursor_col = 0;
     term.pending_wrap = false;
     break;
+  case kShiftOut:
+    term.charset.gl = 1;
+    break;
+  case kShiftIn:
+    term.charset.gl = 0;
+    break;
   default:
     break;
   }
@@ -1048,6 +1122,11 @@ void vt_esc_dispatch(Terminal& term, char final, std::string_view intermediates)
     if(final == '8') {
       screen_alignment(term);
     }
+    return;
+  }
+  if(intermediates.size() == 1 &&
+     (intermediates.front() == '(' || intermediates.front() == ')' || intermediates.front() == '*' || intermediates.front() == '+')) {
+    designate_charset(term, intermediates.front(), final);
     return;
   }
   if(!intermediates.empty()) {
