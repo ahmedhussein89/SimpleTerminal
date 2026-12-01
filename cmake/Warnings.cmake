@@ -6,6 +6,18 @@ function(st_set_warnings target)
     target_compile_options(${target} PRIVATE /W4 /WX)
   else()
     # clang
-    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    target_compile_options(
+      ${target}
+      PRIVATE -Wall
+              -Wextra
+              -Werror
+              -Wshadow
+              -Wconversion
+              -Wsign-conversion
+              -Wold-style-cast
+              -Wnull-dereference
+              -Wdouble-promotion
+              -Wformat=2
+              -Wimplicit-fallthrough)
   endif()
 endfunction()
