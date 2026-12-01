@@ -122,8 +122,11 @@ Rules for this roadmap:
 - [x] `GpuContext`: OpenGL 3.3 core via GLX or EGL. (EGL on xcb; GLX would need Xlib.
       Checked with `st_window_smoke` under WSLg only.)
 - [x] `FontRasterizer`: FreeType + fontconfig, one monospace font.
-- [ ] `src/renderer/` glyph atlas (ASCII only for now).
-- [ ] Instanced quads: one instance per cell, one draw call per frame.
+- [x] `src/renderer/` glyph atlas (ASCII only for now). (Checked by eye with `st_window_smoke`
+      under WSLg; the instance building has Catch2 tests.)
+- [x] Instanced quads: one instance per cell, one draw call per frame. (The smoke app counts
+      its draw calls, 1 per frame, and the debug context stays silent; a RenderDoc check is
+      still open for the phase's "Done when".)
 - [ ] Keyboard input: map xcb key events to bytes and write to the PTY.
 - [ ] Window resize sends new size to the PTY (`TIOCSWINSZ`).
 - [ ] Simple `src/app/` main loop (single thread is fine here).

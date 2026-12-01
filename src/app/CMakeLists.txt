@@ -12,3 +12,10 @@ if(NOT WIN32)
   target_link_libraries(st_headless PRIVATE st_headless_lib)
   st_set_warnings(st_headless)
 endif()
+
+if(NOT WIN32)
+  # Opens a window and draws a sample terminal screen with the renderer; checked by eye.
+  add_executable(st_window_smoke window_smoke.cpp)
+  target_link_libraries(st_window_smoke PRIVATE st_renderer)
+  st_set_warnings(st_window_smoke)
+endif()

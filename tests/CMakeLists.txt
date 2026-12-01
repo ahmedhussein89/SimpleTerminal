@@ -8,6 +8,12 @@ target_link_libraries(st_tests PRIVATE st_core Catch2::Catch2WithMain)
 st_set_warnings(st_tests)
 catch_discover_tests(st_tests)
 
+# Instance building of the renderer: pure CPU code, no GL context.
+add_executable(st_renderer_tests renderer_test.cpp)
+target_link_libraries(st_renderer_tests PRIVATE st_renderer Catch2::Catch2WithMain)
+st_set_warnings(st_renderer_tests)
+catch_discover_tests(st_renderer_tests)
+
 add_executable(st_platform_tests memory_test.cpp log_off_test.cpp)
 if(NOT WIN32)
   # Captures fd 2 through a pipe; POSIX only.
