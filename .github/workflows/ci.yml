@@ -77,8 +77,17 @@ jobs:
       - name: Banned identifiers
         shell: bash
         run: scripts/check-banned.sh
+      # The runner's LLVM is older than the MSVC STL accepts (STL1000), so
+      # upgrade it in place before the MSVC environment is set up.
+      - name: Upgrade LLVM
+        shell: bash
+        run: |
+          choco upgrade llvm --version=22.1.8 -y --no-progress
+          echo "C:\\Program Files\\LLVM\\bin" >> "$GITHUB_PATH"
       # Puts clang-cl, the MSVC headers/libs and ninja on PATH.
       - uses: ilammy/msvc-dev-cmd@v1
+      - name: Show clang-cl version
+        run: clang-cl --version
       - name: Debug build and test
         run: |
           cmake --preset windows-clang-cl-debug
