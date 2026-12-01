@@ -1,0 +1,11 @@
+# Per-compiler warning flags live here and nowhere else.
+# Applied per target (never globally) so third-party code is not built with -Werror.
+function(st_set_warnings target)
+  if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    # clang-cl
+    target_compile_options(${target} PRIVATE /W4 /WX)
+  else()
+    # clang
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+  endif()
+endfunction()
