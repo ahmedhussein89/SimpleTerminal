@@ -74,9 +74,13 @@ Rules for this roadmap:
       dumps the grid as text. (`st_headless`, Linux only.)
 - [x] Recorded byte streams (for example `ls --color`, `vim`, `htop`) with
       expected grid dumps as golden tests. (`tests/golden/`, `scripts/record-golden.sh`;
-      ls, vim, less, nano and synthetic streams are done; **htop is outstanding**: it is
-      not installed on the authoring machine, so there is no recording yet.)
-- [ ] Run `vttest` through the headless tool and compare screens.
+      ls, vim, less, nano, htop and synthetic streams are done; htop is recorded with a
+      fixed `htoprc` with no meters, because a normal htop screen is not reproducible.)
+- [x] Run `vttest` through the headless tool and compare screens. (Menu tests 1, 2, 3, 4, 6, 8
+      run through a pty driver and compared with tmux. Known gaps, all unimplemented
+      features and not parser bugs: DECCOLM (`CSI ? 3 h/l`, the 132-column screens), charset
+      designation and SO/SI (test 3, and the line-drawing rows in test 2 screen 14), DECDWL/DECDHL
+      (test 4), secondary and tertiary DA and DECREQTPARM (test 6). Keyboard and VT52 not run.)
 - [x] Parser fuzz target (libFuzzer) with ASan/UBSan. (`fuzz/`, `scripts/run-fuzz.sh`;
       the CI `fuzz` job is unverified until it runs on GitHub.)
 

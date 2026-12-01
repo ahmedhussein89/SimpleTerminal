@@ -15,6 +15,7 @@
 #   vim    VIM 9.1 (2024 Jan 02) with patches 1-948,950-2141
 #   less   668
 #   nano   8.7.1
+#   htop   3.4.1
 #   TERM=xterm-256color, LC_ALL=C.UTF-8, TZ=UTC; the pty sizes are the COLS ROWS
 #   arguments below and must match the manifest in tests/golden_test.cpp.
 # The synthetic streams (printf) do not depend on any tool but a POSIX printf.
@@ -26,9 +27,10 @@
 # byte-identical (timing noise fails the run). A recording larger than 64 KB, or
 # one that contains the fixture path, HOME, the user name or the host name, fails.
 #
-# TODO(htop): htop is not installed on the authoring machine, so there is no
-# htop recording yet. Add it here (and a line to the manifest in
-# tests/golden_test.cpp) once it can be recorded deterministically.
+# htop is recorded with a fixed config (HTOPRC, written below) that has no CPU, memory,
+# load or uptime meters and shows only the Command column of one process (`sleep 31`
+# started by the recording itself), so the stream is the same on every run. A normal htop
+# screen is not reproducible (live numbers, pids, host name).
 # Skipped on purpose: top (pids, times and memory differ on every run) and
 # anything that prints dates, user names or versions.
 set -euo pipefail
@@ -61,6 +63,72 @@ fx="$work/fx"
   touch -h -d '2020-01-01 00:00:00 UTC' a.txt b.txt run.sh sub link broken notes.txt long.txt
 )
 
+# htop config: no meters, one column (Command), no mouse, no refresh inside the recording.
+cat > "$work/htoprc" <<'HTOPRC_END'
+htop_version=3.4.1
+config_reader_min_version=3
+fields=0 48 17 18 38 39 40 2 46 47 49 1
+hide_kernel_threads=1
+hide_userland_threads=0
+hide_running_in_container=0
+shadow_other_users=0
+show_thread_names=0
+show_program_path=1
+highlight_base_name=0
+highlight_deleted_exe=1
+shadow_distribution_path_prefix=0
+highlight_megabytes=1
+highlight_threads=1
+highlight_changes=0
+highlight_changes_delay_secs=5
+find_comm_in_cmdline=1
+strip_exe_from_cmdline=1
+show_merged_command=0
+header_margin=1
+screen_tabs=0
+detailed_cpu_time=0
+cpu_count_from_one=0
+show_cpu_usage=0
+show_cpu_frequency=0
+show_cpu_temperature=0
+degree_fahrenheit=0
+show_cached_memory=1
+update_process_names=0
+account_guest_in_cpu_meter=0
+color_scheme=0
+enable_mouse=0
+delay=600
+hide_function_bar=0
+header_layout=two_50_50
+column_meters_0=Blank
+column_meter_modes_0=2
+column_meters_1=Blank
+column_meter_modes_1=2
+tree_view=0
+sort_key=46
+tree_sort_key=0
+sort_direction=-1
+tree_sort_direction=1
+tree_view_always_by_pid=0
+all_branches_collapsed=0
+screen:Main=Command
+.sort_key=PERCENT_CPU
+.tree_sort_key=PID
+.tree_view_always_by_pid=0
+.tree_view=0
+.sort_direction=-1
+.tree_sort_direction=1
+.all_branches_collapsed=0
+screen:I/O=PID USER IO_PRIORITY IO_RATE IO_READ_RATE IO_WRITE_RATE PERCENT_SWAP_DELAY PERCENT_IO_DELAY Command
+.sort_key=IO_RATE
+.tree_sort_key=PID
+.tree_view_always_by_pid=0
+.tree_view=0
+.sort_direction=-1
+.tree_sort_direction=1
+.all_branches_collapsed=0
+HTOPRC_END
+
 # ---- helpers ----
 
 # run_child COLS ROWS RECFILE KILL(0|1) CMD...   (prints nothing, writes RECFILE)
@@ -69,7 +137,7 @@ run_child() {
   shift 4
   [ "$kill" = 1 ] && timeout=$KILL_MS
   local rc=0
-  ( cd "$fx" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
+  ( cd "$fx" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" HTOPRC="$work/htoprc" \
       TERM=xterm-256color LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC LS_COLORS="$LS_COLORS_FIXED" \
       LESSHISTFILE=- LESS= \
       "$ST" --cols "$cols" --rows "$rows" --timeout-ms "$timeout" --record "$rec" -- "$@" ) \
@@ -158,6 +226,8 @@ fi
 record less_end 50 10 0 less -N -X -E +G long.txt
 record less_search_alt 50 10 1 less -N '+/line 17' long.txt
 record nano_view 70 14 1 nano -I notes.txt
+# htop shows only the process it is told to (-p); the recording ends by timeout.
+record htop_view 60 12 1 sh -c 'sleep 31 & exec htop -p $!'
 
 # ---- synthetic streams (cols x rows in the golden_test.cpp manifest) ----
 

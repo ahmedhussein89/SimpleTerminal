@@ -29,6 +29,9 @@
 // colour and similar streams check that the parser consumes the sequences and keeps
 // the text and cursor right, not the styles.
 //
+// htop_view is recorded with a fixed htoprc (no meters, Command column only, one process):
+// that is the only way to get a reproducible htop screen.
+//
 // Streams whose expected output differs from tmux (or cannot be compared with it);
 // every other stream was found equal to tmux's screen by scripts/crosscheck-golden.sh:
 //   utf8             tmux shows one U+FFFD for the surrogate bytes ED A0 80; we show
@@ -40,8 +43,6 @@
 //   cursor_save_alt  xterm keeps one DECSC slot per screen and 1049 saves into the main
 //                    one (as core/terminal.hpp says); tmux has a single DECSC slot.
 //                    Ambiguous between terminals: this locks in our xterm-style choice.
-//
-// TODO(htop): htop is not installed on the authoring machine; no recording yet.
 
 #ifndef ST_GOLDEN_DIR
 #  error "ST_GOLDEN_DIR must point at tests/golden (set in tests/CMakeLists.txt)"
@@ -67,6 +68,7 @@ constexpr auto kStreams = std::to_array<Stream>({
     {.name = "less_end", .cols = 50, .rows = 10},
     {.name = "less_search_alt", .cols = 50, .rows = 10},
     {.name = "nano_view", .cols = 70, .rows = 14},
+    {.name = "htop_view", .cols = 60, .rows = 12},
     {.name = "sgr_matrix", .cols = 60, .rows = 12},
     {.name = "scroll_region", .cols = 40, .rows = 12},
     {.name = "tabs_wrap", .cols = 40, .rows = 14},
