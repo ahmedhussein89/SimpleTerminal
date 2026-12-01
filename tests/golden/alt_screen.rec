@@ -1,0 +1,3 @@
+main line 1
+main line 2[2;5H[?1049h[2J[Halt screen
+second alt line[5;3Hat 5,3[?1049l[Kmain again[?47h[2J[H47 alt[?47l[4;1Hback on main[?1047h[H[2J1047 alt[?1047l[5;1Hend on main

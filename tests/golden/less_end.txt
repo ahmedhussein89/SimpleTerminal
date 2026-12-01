@@ -1,0 +1,11 @@
+     32 line 32 of the fixture
+     33 line 33 of the fixture
+     34 line 34 of the fixture
+     35 line 35 of the fixture
+     36 line 36 of the fixture
+     37 line 37 of the fixture
+     38 line 38 of the fixture
+     39 line 39 of the fixture
+     40 line 40 of the fixture
+
+cursor: 9,0

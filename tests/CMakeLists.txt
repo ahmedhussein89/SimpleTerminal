@@ -26,4 +26,11 @@ if(NOT WIN32)
   st_set_warnings(st_headless_tests)
   catch_discover_tests(st_headless_tests)
 
+  # Golden byte streams (tests/golden/*.rec + *.txt) replayed without a pty. The data
+  # directory is found through this definition, so any build directory works.
+  add_executable(st_golden_tests golden_test.cpp)
+  target_compile_definitions(st_golden_tests PRIVATE ST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+  target_link_libraries(st_golden_tests PRIVATE st_headless_lib Catch2::Catch2WithMain)
+  st_set_warnings(st_golden_tests)
+  catch_discover_tests(st_golden_tests)
 endif()

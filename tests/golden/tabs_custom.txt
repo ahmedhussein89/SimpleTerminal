@@ -1,0 +1,7 @@
+    A   B                              C
+        y
+                                       z
+        Q
+                                       R
+
+cursor: 4,39

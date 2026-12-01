@@ -1,0 +1,6 @@
+-rw-r--r-- 1  0 2020-01-01 00:00 a.txt
+-rw-r--r-- 1  0 2020-01-01 00:00 b.txt
+lrwxrwxrwx 1  7 2020-01-01 00:00 [0m[40;31;01mbroken[0m -> [40;31;01mmissing[0m
+lrwxrwxrwx 1  5 2020-01-01 00:00 [01;36mlink[0m -> a.txt
+-rw-r--r-- 1 29 2020-01-01 00:00 notes.txt
+-rwxr-xr-x 1  0 2020-01-01 00:00 [01;32mrun.sh[0m

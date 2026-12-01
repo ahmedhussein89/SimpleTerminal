@@ -1,0 +1,13 @@
+bold dim ital under blink rev hid strike
+redgreenyelbluemagcyanwhitedef
+RGYBMCWD
+br-blkbr-whtXY
+c196bg21 c0
+truebg
+colon256 colonrgb nocs
+curlynoneulc
+mixedpartial
+reset-emptyx y
+
+
+cursor: 10,0

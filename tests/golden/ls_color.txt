@@ -1,0 +1,13 @@
+a.txt  b.txt  broken  link  long.txt  notes.txt  run.sh  sub
+
+
+
+
+
+
+
+
+
+
+
+cursor: 1,0

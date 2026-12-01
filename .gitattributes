@@ -1,0 +1,2 @@
+# Golden streams are byte-exact: no line-ending or text conversion.
+tests/golden/* -text

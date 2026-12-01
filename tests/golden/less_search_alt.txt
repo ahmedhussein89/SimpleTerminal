@@ -1,0 +1,11 @@
+     17 line 17 of the fixture
+     18 line 18 of the fixture
+     19 line 19 of the fixture
+     20 line 20 of the fixture
+     21 line 21 of the fixture
+     22 line 22 of the fixture
+     23 line 23 of the fixture
+     24 line 24 of the fixture
+     25 line 25 of the fixture
+long.txt
+cursor: 9,8

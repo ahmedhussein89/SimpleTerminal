@@ -1,0 +1,15 @@
+Xaved-at-origin
+
+         R1
+
+
+                   moved
+
+    R2
+
+xx
+
+R3
+
+
+cursor: 11,2
