@@ -5,6 +5,8 @@
 #     a banned word in a trailing comment or a string literal is still flagged.
 #   - `enum class` is allowed; any other `class` is flagged.
 #   - std::string_view is allowed (the pattern needs a non-word char after std::string).
+#   - a line containing `st-allow-banned:` is skipped. Use it only where an OS/system
+#     library API demands the call (CLAUDE.md exception), and say why after the marker.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +17,8 @@ check() {
   local label=$1 pattern=$2 ignore=${3:-}
   local hits
   hits=$(grep -rnE --include='*.cpp' --include='*.hpp' --include='*.h' -e "$pattern" src \
-    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*)')
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*)' \
+    | grep -vF 'st-allow-banned:')
   if [ -n "$ignore" ] && [ -n "$hits" ]; then
     hits=$(printf '%s\n' "$hits" | grep -vE "$ignore")
   fi

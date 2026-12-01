@@ -17,7 +17,9 @@ jobs:
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
           sudo apt-get install -y --no-install-recommends \
-            clang-format-${{ env.LLVM_VERSION }} ninja-build
+            clang-format-${{ env.LLVM_VERSION }} ninja-build \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libgl-dev \
+            libfreetype-dev libfontconfig-dev
       - name: Format check
         run: scripts/check-format.sh
         env:
@@ -43,7 +45,9 @@ jobs:
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
           sudo apt-get install -y --no-install-recommends \
-            clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+            clang-tidy-${{ env.LLVM_VERSION }} ninja-build \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libgl-dev \
+            libfreetype-dev libfontconfig-dev
       - name: Build with clang-tidy (findings fail the build)
         run: |
           cmake --preset linux-clang-tidy -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
@@ -57,7 +61,9 @@ jobs:
       - name: Install LLVM ${{ env.LLVM_VERSION }} (apt.llvm.org)
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- ${{ env.LLVM_VERSION }}
-          sudo apt-get install -y --no-install-recommends ninja-build
+          sudo apt-get install -y --no-install-recommends ninja-build \
+            libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libgl-dev \
+            libfreetype-dev libfontconfig-dev
       - name: Fuzz the VT parser for 60 s
         run: scripts/run-fuzz.sh 60
         env:

@@ -1,12 +1,23 @@
 if(WIN32)
   set(ST_PLATFORM_SOURCES win32/platform_win32.cpp win32/memory_win32.cpp win32/log_win32.cpp win32/pty_win32.cpp)
 else()
-  set(ST_PLATFORM_SOURCES linux/platform_linux.cpp linux/memory_linux.cpp linux/log_linux.cpp linux/pty_linux.cpp)
+  set(ST_PLATFORM_SOURCES linux/platform_linux.cpp linux/memory_linux.cpp linux/log_linux.cpp linux/pty_linux.cpp
+                          linux/window_xcb.cpp linux/gl_egl.cpp)
 endif()
 
 add_library(st_platform STATIC ${ST_PLATFORM_SOURCES})
 target_include_directories(st_platform PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(st_platform PUBLIC fmt::fmt)
+if(NOT WIN32)
+  # X11 through xcb (no Xlib) and OpenGL through EGL. Dev packages: libxcb1-dev libegl-dev libgl-dev.
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(ST_XCB REQUIRED IMPORTED_TARGET xcb)
+  # Keyboard: xkbcommon with its X11 helper. Dev packages: libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev.
+  pkg_check_modules(ST_XKB REQUIRED IMPORTED_TARGET xkbcommon xkbcommon-x11 xcb-xkb)
+  pkg_check_modules(ST_EGL REQUIRED IMPORTED_TARGET egl)
+  pkg_check_modules(ST_GL REQUIRED IMPORTED_TARGET gl)
+  target_link_libraries(st_platform PRIVATE PkgConfig::ST_XCB PkgConfig::ST_XKB PkgConfig::ST_EGL PkgConfig::ST_GL)
+endif()
 st_set_warnings(st_platform)
 
 # Compile-time log level: DEBUG, INFO, WARN, ERROR or OFF. Empty means DEBUG in

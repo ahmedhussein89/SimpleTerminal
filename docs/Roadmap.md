@@ -118,8 +118,9 @@ Rules for this roadmap:
       G0). The golden stream `charsets` was cross-checked with tmux for layout and cursor (tmux
       prints the raw `lqk` for graphics cells). Single and locking shifts, ESC N/O/n/o, are
       intentionally not implemented.)
-- [ ] xcb X11 window: create, map, expose, close, resize events.
-- [ ] `GpuContext`: OpenGL 3.3 core via GLX or EGL.
+- [x] xcb X11 window: create, map, expose, close, resize events.
+- [x] `GpuContext`: OpenGL 3.3 core via GLX or EGL. (EGL on xcb; GLX would need Xlib.
+      Checked with `st_window_smoke` under WSLg only.)
 - [ ] `FontRasterizer`: FreeType + fontconfig, one monospace font.
 - [ ] `src/renderer/` glyph atlas (ASCII only for now).
 - [ ] Instanced quads: one instance per cell, one draw call per frame.
