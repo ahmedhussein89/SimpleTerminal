@@ -91,6 +91,7 @@
     {
       "name": "linux-clang-asan",
       "configurePreset": "linux-clang-asan",
+      "environment": { "LSAN_OPTIONS": "suppressions=${sourceDir}/tests/lsan.supp:print_suppressions=0" },
       "output": { "outputOnFailure": true }
     },
     {

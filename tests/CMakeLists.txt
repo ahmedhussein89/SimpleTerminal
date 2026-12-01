@@ -14,6 +14,8 @@ if(NOT WIN32)
   target_sources(st_platform_tests PRIVATE log_test.cpp)
   # Spawns real child processes; the Windows ConPTY backend is not implemented yet.
   target_sources(st_platform_tests PRIVATE pty_test.cpp)
+  # FreeType + fontconfig; skips itself when the machine has no font.
+  target_sources(st_platform_tests PRIVATE font_test.cpp)
 endif()
 target_link_libraries(st_platform_tests PRIVATE st_core st_platform Catch2::Catch2WithMain)
 st_set_warnings(st_platform_tests)

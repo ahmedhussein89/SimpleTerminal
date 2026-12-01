@@ -1,0 +1,5 @@
+# LeakSanitizer suppressions for the linux-clang-asan test preset (see CMakePresets.json).
+# fontconfig keeps its parsed configuration and caches in internal allocations that are not
+# freed at exit, even after FcConfigDestroy. Only leaks whose stack passes through
+# libfontconfig are hidden; a leak in our own code is still reported.
+leak:libfontconfig.so

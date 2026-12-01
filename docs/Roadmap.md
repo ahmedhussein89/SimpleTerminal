@@ -121,7 +121,7 @@ Rules for this roadmap:
 - [x] xcb X11 window: create, map, expose, close, resize events.
 - [x] `GpuContext`: OpenGL 3.3 core via GLX or EGL. (EGL on xcb; GLX would need Xlib.
       Checked with `st_window_smoke` under WSLg only.)
-- [ ] `FontRasterizer`: FreeType + fontconfig, one monospace font.
+- [x] `FontRasterizer`: FreeType + fontconfig, one monospace font.
 - [ ] `src/renderer/` glyph atlas (ASCII only for now).
 - [ ] Instanced quads: one instance per cell, one draw call per frame.
 - [ ] Keyboard input: map xcb key events to bytes and write to the PTY.
