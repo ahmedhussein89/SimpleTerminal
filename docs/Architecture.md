@@ -388,6 +388,9 @@ output pipe.
 ```
 simpleTerminal/
 ├── CMakeLists.txt
+├── CMakePresets.json
+├── cmake/                 # Warnings.cmake (all per-compiler flags), Dependencies.cmake (fmt, Catch2 via FetchContent)
+├── scripts/               # check-format.sh, check-banned.sh (run by CI)
 ├── src/
 │   ├── core/              # parser, grid, scrollback, styles, arena (no OS calls)
 │   ├── platform/
@@ -398,7 +401,7 @@ simpleTerminal/
 │   └── app/               # main.cpp, main loop, config
 ├── tests/                 # headless Catch2 unit tests for core/
 ├── bench/                 # Catch2 micro-benchmarks; results.md
-├── third_party/           # vendored deps; bundled conpty.dll + OpenConsole.exe
+├── third_party/           # bundled conpty.dll + OpenConsole.exe (fmt/Catch2 come from FetchContent)
 └── docs/                  # Architecture.md, Roadmap.md
 ```
 

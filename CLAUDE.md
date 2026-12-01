@@ -21,7 +21,9 @@ src/renderer/          glyph atlas, shaders, instanced draw
 src/app/               main.cpp, main loop, config
 tests/                 headless Catch2 unit tests for core/
 bench/                 Catch2 micro-benchmarks; results.md
-third_party/           vendored deps; bundled conpty.dll + OpenConsole.exe
+third_party/           bundled conpty.dll + OpenConsole.exe (fmt/Catch2 are fetched by CMake)
+cmake/                 Warnings.cmake, Dependencies.cmake
+scripts/               check-format.sh, check-banned.sh (also run by CI)
 docs/                  Architecture.md, Roadmap.md
 ```
 
@@ -100,15 +102,20 @@ docs/                  Architecture.md, Roadmap.md
 
 Compilers: Clang on Linux, clang-cl on Windows. CMake presets.
 
-**Planned, not yet working. Update once Phase 0 lands** (no `CMakeLists.txt`
-exists yet; preset names come from Roadmap Phase 0):
-
 ```
 cmake --preset linux-clang-debug
 cmake --build --preset linux-clang-debug
 ctest --preset linux-clang-debug
-# also: linux-clang-release, windows-clang-cl-debug, windows-clang-cl-release
+# also: linux-clang-release, linux-clang-asan (ASan + UBSan),
+#       windows-clang-cl-debug, windows-clang-cl-release
+build/linux-clang-debug/bench/st_bench    # micro-benchmarks, not in ctest
+scripts/check-format.sh                   # clang-format --dry-run --Werror
+scripts/check-banned.sh                   # banned identifiers in src/
 ```
+
+{fmt} and Catch2 are fetched by CMake (`cmake/Dependencies.cmake`, pinned
+tags), not vendored. Warning flags live only in `cmake/Warnings.cmake` and are
+applied per target, so third-party code is not built with `-Werror`.
 
 - Warnings are errors (`-Wall -Wextra -Werror`, `/W4 /WX`). Fix warnings,
   don't silence them.

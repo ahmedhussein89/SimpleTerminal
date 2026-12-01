@@ -18,15 +18,15 @@ Rules for this roadmap:
 
 **Goal:** A clean, strict build and test setup on Linux and Windows.
 
-- [ ] CMake project with C++23 and no modules.
+- [x] CMake project with C++23 and no modules.
 - [ ] CMake presets: `linux-clang-debug`, `linux-clang-release`,
       `windows-clang-cl-debug`, `windows-clang-cl-release`.
 - [ ] Warnings as errors on both compilers (`-Wall -Wextra -Werror`, `/W4 /WX`).
-- [ ] Linux sanitizer preset with ASan and UBSan.
-- [ ] Add Catch2 for `tests/` and `bench/` only (never linked into the app);
+- [x] Linux sanitizer preset with ASan and UBSan.
+- [x] Add Catch2 for `tests/` and `bench/` only (never linked into the app);
       wire the tests into CTest.
-- [ ] Vendor {fmt} into `third_party/` (or fetch it in CMake).
-- [ ] Empty `src/core/`, `src/platform/{linux,win32}/`, `src/renderer/`,
+- [x] Vendor {fmt} into `third_party/` (or fetch it in CMake).
+- [x] Empty `src/core/`, `src/platform/{linux,win32}/`, `src/renderer/`,
       `src/app/`, `tests/` and `bench/` folders with one placeholder target
       each.
 - [ ] `.clang-format` file and a CI check that fails on bad formatting.
