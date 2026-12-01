@@ -389,7 +389,7 @@ output pipe.
 simpleTerminal/
 ├── CMakeLists.txt
 ├── CMakePresets.json
-├── cmake/                 # Warnings.cmake (all per-compiler flags), Dependencies.cmake (fmt, Catch2 via FetchContent)
+├── cmake/                 # Warnings.cmake (all per-compiler flags), ClangTidy.cmake (opt-in tidy), Dependencies.cmake (fmt, Catch2 via FetchContent)
 ├── scripts/               # check-format.sh, check-banned.sh (run by CI)
 ├── src/
 │   ├── core/              # parser, grid, scrollback, styles, arena (no OS calls)

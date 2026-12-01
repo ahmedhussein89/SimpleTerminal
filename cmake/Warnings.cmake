@@ -1,5 +1,7 @@
 # Per-compiler warning flags live here and nowhere else.
 # Applied per target (never globally) so third-party code is not built with -Werror.
+include(${CMAKE_CURRENT_LIST_DIR}/ClangTidy.cmake)
+
 function(st_set_warnings target)
   if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     # clang-cl
@@ -20,4 +22,5 @@ function(st_set_warnings target)
               -Wformat=2
               -Wimplicit-fallthrough)
   endif()
+  st_enable_clang_tidy(${target})
 endfunction()

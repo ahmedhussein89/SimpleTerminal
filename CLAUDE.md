@@ -22,7 +22,7 @@ src/app/               main.cpp, main loop, config
 tests/                 headless Catch2 unit tests for core/
 bench/                 Catch2 micro-benchmarks; results.md
 third_party/           bundled conpty.dll + OpenConsole.exe (fmt/Catch2 are fetched by CMake)
-cmake/                 Warnings.cmake, Dependencies.cmake
+cmake/                 Warnings.cmake, ClangTidy.cmake, Dependencies.cmake
 scripts/               check-format.sh, check-banned.sh (also run by CI)
 docs/                  Architecture.md, Roadmap.md
 ```
@@ -107,6 +107,7 @@ cmake --preset linux-clang-debug
 cmake --build --preset linux-clang-debug
 ctest --preset linux-clang-debug
 # also: linux-clang-release, linux-clang-asan (ASan + UBSan),
+#       linux-clang-tidy (debug build with clang-tidy; findings fail the build),
 #       windows-clang-cl-debug, windows-clang-cl-release
 build/linux-clang-debug/bench/st_bench    # micro-benchmarks, not in ctest
 scripts/check-format.sh                   # clang-format --dry-run --Werror
@@ -117,8 +118,11 @@ scripts/check-banned.sh                   # banned identifiers in src/
 tags), not vendored. Warning flags live only in `cmake/Warnings.cmake` and are
 applied per target, so third-party code is not built with `-Werror`.
 
-- Warnings are errors (`-Wall -Wextra -Werror`, `/W4 /WX`). Fix warnings,
-  don't silence them.
+- Warnings are errors (clang: `-Wall -Wextra -Werror` plus `-Wshadow
+  -Wconversion -Wsign-conversion -Wold-style-cast` and more, see
+  `cmake/Warnings.cmake`; clang-cl: `/W4 /WX`). Fix warnings, don't silence
+  them. clang-tidy (`.clang-tidy`) runs on first-party targets only; CI pins
+  LLVM 22.
 - Linux sanitizer preset runs the tests under ASan + UBSan; TSan for the
   threaded build (Phase 3).
 - Testing is Catch2 only: `TEST_CASE` / `SECTION` / `REQUIRE` in `tests/`,

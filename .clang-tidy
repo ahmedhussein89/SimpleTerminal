@@ -18,7 +18,7 @@ Checks:          "-*,
                   -readability-static-accessed-through-instance,
 "
 WarningsAsErrors: ''
-HeaderFilterRegex: '*'
+HeaderFilterRegex: '.*/(src|tests|bench)/.*'
 FormatStyle:     none
 CheckOptions:
   hicpp-move-const-arg.CheckMoveToConstRef: 'true'
