@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <string_view>
 
@@ -82,7 +83,7 @@ void put(Writer& dst, std::string_view text) noexcept {
 
 void put_number(Writer& dst, std::uint32_t value) noexcept {
   std::array<char, kDigitsMax> digits{};
-  const auto res = std::to_chars(digits.begin(), digits.end(), value);
+  const auto res = std::to_chars(digits.data(), std::next(digits.data(), digits.size()), value);
   put(dst, std::string_view(digits.data(), static_cast<std::size_t>(res.ptr - digits.data())));
 }
 
