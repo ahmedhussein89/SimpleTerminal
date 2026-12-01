@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y clang clang-format ninja-build
+      - run: scripts/check-format.sh
+      - run: scripts/check-banned.sh
+      - name: Debug build and test
+        run: |
+          cmake --preset linux-clang-debug
+          cmake --build --preset linux-clang-debug
+          ctest --preset linux-clang-debug
+      - name: ASan + UBSan build and test
+        run: |
+          cmake --preset linux-clang-asan
+          cmake --build --preset linux-clang-asan
+          ctest --preset linux-clang-asan
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Banned identifiers
+        shell: bash
+        run: scripts/check-banned.sh
+      # Puts clang-cl, the MSVC headers/libs and ninja on PATH.
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Debug build and test
+        run: |
+          cmake --preset windows-clang-cl-debug
+          cmake --build --preset windows-clang-cl-debug
+          ctest --preset windows-clang-cl-debug
