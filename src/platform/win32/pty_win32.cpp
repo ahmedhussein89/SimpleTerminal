@@ -30,6 +30,10 @@ std::expected<void, std::error_code> pty_resize(Pty& /*pty*/, std::uint16_t /*co
   return not_supported();
 }
 
+int pty_event_fd(const Pty& /*pty*/) noexcept {
+  return -1;
+}
+
 std::expected<bool, std::error_code> pty_wait_readable(Pty& /*pty*/, int /*timeout_ms*/) {
   return not_supported();
 }

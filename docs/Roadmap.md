@@ -127,9 +127,14 @@ Rules for this roadmap:
 - [x] Instanced quads: one instance per cell, one draw call per frame. (The smoke app counts
       its draw calls, 1 per frame, and the debug context stays silent; a RenderDoc check is
       still open for the phase's "Done when".)
-- [ ] Keyboard input: map xcb key events to bytes and write to the PTY.
-- [ ] Window resize sends new size to the PTY (`TIOCSWINSZ`).
-- [ ] Simple `src/app/` main loop (single thread is fine here).
+- [x] Keyboard input: map xcb key events to bytes and write to the PTY. (xkbcommon + the X11
+      helper give keysym and UTF-8; `core/key_encode` turns them into bytes and has Catch2 tests.
+      Checked with synthetic key events under Xvfb and WSLg, not typed by hand.)
+- [x] Window resize sends new size to the PTY (`TIOCSWINSZ`). (`terminal_resize` in `core/`
+      drops the screen content until Phase 5 reflow. Checked with `stty size` after resizing the
+      window under Xvfb, by a synthetic resize.)
+- [x] Simple `src/app/` main loop (single thread is fine here). (`simpleTerminal [-e cmd args...]`;
+      `poll()` on the X connection and the pty.)
 
 **Done when:**
 

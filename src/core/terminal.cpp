@@ -995,6 +995,35 @@ void set_title(Terminal& term, std::span<const char> text) noexcept {
 
 }    // namespace
 
+namespace {
+
+// Grids, scrollback and tab stops for rows x cols, from the arena (after the style table).
+[[nodiscard]] std::expected<void, std::error_code> alloc_screen(Terminal& term,
+                                                                Arena& arena,
+                                                                std::uint32_t rows,
+                                                                std::uint32_t cols) noexcept {
+  if(auto res = grid_init(term.main_grid, arena, rows, cols); !res) {
+    return res;
+  }
+  if(auto res = grid_init(term.alt_grid, arena, rows, cols); !res) {
+    return res;
+  }
+  if(auto res = scrollback_init(term.scrollback, arena, term.scrollback_lines, cols); !res) {
+    return res;
+  }
+  const auto tabs = arena_alloc_array<std::uint8_t>(arena, cols);
+  if(!tabs) {
+    return std::unexpected(tabs.error());
+  }
+  term.tab_stops = *tabs;
+  term.rows = rows;
+  term.cols = cols;
+  default_tab_stops(term);
+  return {};
+}
+
+}    // namespace
+
 std::expected<void, std::error_code> terminal_init(
     Terminal& term, Arena& arena, std::uint32_t rows, std::uint32_t cols, std::uint32_t scrollback_lines) noexcept {
   const std::size_t mark = arena_mark(arena);
@@ -1004,28 +1033,49 @@ std::expected<void, std::error_code> terminal_init(
     term = Terminal{};
     return std::expected<void, std::error_code>(std::unexpected(err));
   };
+  if(rows == 0 || cols == 0) {
+    return fail(std::make_error_code(std::errc::invalid_argument));
+  }
   if(auto res = style_table_init(term.styles, arena, kMaxStyles); !res) {
     return fail(res.error());
   }
-  if(auto res = grid_init(term.main_grid, arena, rows, cols); !res) {
-    return fail(res.error());
-  }
-  if(auto res = grid_init(term.alt_grid, arena, rows, cols); !res) {
-    return fail(res.error());
-  }
-  if(auto res = scrollback_init(term.scrollback, arena, scrollback_lines, cols); !res) {
-    return fail(res.error());
-  }
-  const auto tabs = arena_alloc_array<std::uint8_t>(arena, cols);
-  if(!tabs) {
-    return fail(tabs.error());
-  }
-  term.tab_stops = *tabs;
-  term.rows = rows;
-  term.cols = cols;
+  term.screen_mark = arena_mark(arena);
+  term.scrollback_lines = scrollback_lines;
   term.scroll_bottom = rows;
-  default_tab_stops(term);
+  if(auto res = alloc_screen(term, arena, rows, cols); !res) {
+    return fail(res.error());
+  }
   return {};
+}
+
+std::expected<void, std::error_code> terminal_resize(Terminal& term, Arena& arena, std::uint32_t rows, std::uint32_t cols) noexcept {
+  if(rows == 0 || cols == 0 || term.rows == 0) {
+    return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+  }
+  const std::uint32_t old_rows = term.rows;
+  const std::uint32_t old_cols = term.cols;
+  arena_reset_to(arena, term.screen_mark);
+  std::expected<void, std::error_code> res = alloc_screen(term, arena, rows, cols);
+  if(!res) {
+    // The failed attempt may have left a grid behind: rewind, then the old size fits again.
+    arena_reset_to(arena, term.screen_mark);
+    if(auto again = alloc_screen(term, arena, old_rows, old_cols); !again) {
+      term.rows = 0;    // unusable; terminal_resize refuses a terminal like this
+      term.cols = 0;
+      return res;
+    }
+  }
+  term.pending_wrap = false;
+  term.scroll_top = 0;
+  term.scroll_bottom = term.rows;
+  term.cursor_row = 0;
+  term.cursor_col = 0;
+  for(SavedCursor& saved : term.saved) {
+    saved.row = std::min(saved.row, term.rows - 1);
+    saved.col = std::min(saved.col, term.cols - 1);
+    saved.pending_wrap = false;
+  }
+  return res;
 }
 
 Grid& terminal_grid(Terminal& term) noexcept {

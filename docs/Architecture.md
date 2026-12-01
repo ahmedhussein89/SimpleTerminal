@@ -103,9 +103,31 @@ headless (with no window, no GPU and no shell).
   Phase 5. Replies for the program (DA1, DSR 5 and 6, DECXCPR) are appended
   to the reply buffer; the app calls `terminal_take_reply` after each feed
   and writes the bytes to the pty (a reply that does not fit is dropped and
-  counted). OSC 0 and 2 store a truncated title; other OSCs, DCS and
-  charset designation are ignored. `grid_dump_text` (`grid_dump.hpp`) writes
+  counted). OSC 0 and 2 store a truncated title; other OSCs and DCS are
+  ignored. Charsets: `ESC ( ) * +` designate G0-G3 (ASCII, UK, DEC special
+  graphics; finals `B A 0`, plus `1`/`2` as ASCII/graphics), SO/SI shift GL
+  between G1 and G0, and printable ASCII is translated when the print hook runs
+  (box-drawing code points for DEC graphics), so cells and the renderer only
+  ever see Unicode. The ASCII run fast path is unchanged when GL is ASCII; DEC
+  graphics and UK take a per-character slow path. DECSC/DECRC save and restore
+  the designations and the shift with the cursor; DECSTR and RIS reset them. No
+  single or locking shifts for G2/G3 yet. `grid_dump_text` (`grid_dump.hpp`) writes
   a grid as UTF-8 text for the headless tool and the golden tests.
+  `terminal_resize(term, arena, rows, cols)` re-creates the two grids, the scrollback
+  and the tab stops: it rewinds the arena to `Terminal::screen_mark` (taken right after the
+  style table) and allocates again, so the terminal must be the last thing taken from the arena.
+  Content is lost until reflow (Phase 5): both screens are blank and all dirty, the cursor is
+  at the top left, the region is the whole screen; modes, pen, charsets and the active screen
+  stay. If the new size does not fit, the old size is allocated again and the call reports the
+  error.
+- **Key encoding** (`key_encode.hpp`). `key_encode(KeyInput, app_cursor, span<char>)` is a
+  pure function from a key press (X11 keysym, shift/ctrl/alt, the UTF-8 text the key types)
+  to the bytes for the pty: text as typed, Enter = CR, Backspace = DEL (Ctrl+Backspace = BS),
+  Tab, Shift+Tab = `CSI Z`, Ctrl+letter and `@ [ \ ] ^ _ ? space` as control bytes, Alt as an
+  ESC prefix, arrows/Home/End as `CSI x` or `SS3 x` (DECCKM, `Terminal::modes.app_cursor_keys`),
+  with a modifier as `CSI 1 ; m x`, Insert/Delete/PgUp/PgDn/F5-F12 as `CSI n ~`, F1-F4 as
+  `SS3 P-S`. Keypad keys with NumLock off act as the matching navigation keys. Nothing else
+  (no keypad application mode, no kitty keyboard protocol, no F13+).
 
 ### 1.2 `platform/` — thin OS layer
 
@@ -119,7 +141,7 @@ every OS.
 | Pty | `posix_openpt`/`grantpt`/`unlockpt`/`ptsname` (or `forkpty`); resize via `ioctl(TIOCSWINSZ)`; readiness via `epoll` | `CreatePseudoConsole`/`ResizePseudoConsole`/`ClosePseudoConsole` with pipes; blocking `ReadFile` on a dedicated IO thread |
 | Window, input, clipboard | X11 via xcb first; Wayland (libwayland-client + xdg-shell) later | Win32 (`CreateWindowEx`, message loop) |
 | Fonts / rasterization | FreeType + fontconfig; HarfBuzz later for ligatures and complex shaping | DirectWrite |
-| GPU context | OpenGL 3.3 core via GLX or EGL | OpenGL 3.3 core via WGL |
+| GPU context | OpenGL 3.3 core via EGL (on xcb) | OpenGL 3.3 core via WGL |
 | Threads | `pthread_create` | `CreateThread` |
 | Memory (arena reservation) | `mmap` | `VirtualAlloc` |
 | Log output | `write(2)` | `WriteFile` |
@@ -141,20 +163,75 @@ show OpenGL on Windows is a bottleneck.
 
 ### 1.3 `renderer/` — drawing
 
-- **Glyph atlas.** One texture that holds every glyph we have drawn so far.
-  Each glyph is rasterized (turned into pixels) **once**, then reused.
-- **Instanced quads.** Each cell is one quad (rectangle). Per-cell data
-  (atlas position, colors) goes in an instance buffer. The GPU draws all
-  cells from one template quad.
-- **One draw call per frame** for the cell grid.
-- **Only dirty rows are re-uploaded** to the instance buffer.
+- **Glyph atlas.** One `GL_R8` texture that holds every glyph we have drawn so far.
+  Each glyph is rasterized (turned into pixels) **once**, then reused. For now the
+  atlas is **printable ASCII only** (0x20..0x7E), built once at `renderer_init` with
+  `font_rasterize`: 16 slots per row, each slot exactly one cell in size, and the
+  glyph is blitted at its place inside the cell (so the shader needs no per-glyph
+  offsets; pixels outside the cell are cut). Any other code point shows `?` until
+  Phase 5/6 adds a dynamic atlas, fallback fonts and wide cells. Atlas pixels are
+  built in a temporary arena block (given back after the upload).
+- **Instanced quads.** Each cell is one quad (rectangle). Per-cell data goes in an
+  instance buffer: 12 bytes (`CellInstance`: fg RGBA, bg RGBA, `uint16` atlas slot,
+  `uint16` flags). The cell position comes from `gl_InstanceID` (column =
+  `id % cols`, row = `id / cols`), the quad from `gl_VertexID` (a 4-vertex triangle
+  strip), so there is no vertex buffer. Backgrounds and glyphs are drawn by the
+  same shader: the fragment shader reads glyph coverage with `texelFetch` and mixes
+  bg and fg. Underline and strikethrough are drawn in the shader from flags.
+- **One draw call per frame** for the cell grid: a single `glDrawArraysInstanced`.
+  `Renderer::stats` counts draw calls and uploaded rows of the last frame (the smoke
+  app logs them). It counts our own calls; it is not an independent check (that
+  needs RenderDoc).
+- **Only dirty rows are re-uploaded** to the instance buffer. The renderer keeps a
+  CPU copy of the instance buffer in the arena (sized once for the largest grid at
+  `renderer_init`). `renderer_draw` rebuilds the rows that are dirty in the `Grid`
+  (plus the old and new cursor row when the cursor moved), uploads each contiguous
+  run with one `glBufferSubData`, and calls `grid_clear_dirty`. Resize
+  (`renderer_resize`) sets the pixel and cell size and forces a full upload.
+- **Colors and attributes.** `ColorKind::Default` uses fixed default colors,
+  `Indexed` the 256-color xterm palette, `Rgb` is used as given. Inverse and
+  invisible are applied on the CPU. Not drawn yet: bold, faint, italic, blink (one
+  font face, no animation).
+- **Cursor.** Drawn as an inverted cell (`RenderCursor`, taken from the terminal's
+  cursor and `cursor_visible`). No bar, underline or blink yet (Phase 5).
+- **GL function loading.** `gl_loader.{hpp,cpp}`: a plain struct of function
+  pointers (`GlFunctions`) filled by name through `gpu_proc_address`; no loader
+  library. The types come from `<GL/glcorearb.h>`, which Linux has; a Windows build
+  must bundle that header (`gl_loader.cpp` and `gl_renderer.cpp` are only built
+  with `if(NOT WIN32)` for now).
+- **Files.** `cell_instances.{hpp,cpp}` is pure CPU code (palette, glyph slot,
+  `fill_row_instances`) and is unit-tested headless (`tests/renderer_test.cpp`).
+  `gl_renderer.{hpp,cpp}` has `Renderer` plus `renderer_init`, `renderer_resize`,
+  `renderer_draw`, `renderer_close`. The GL parts are checked by eye with
+  `st_window_smoke` and the debug context, not in ctest.
 - **Partial present / damage rects** where the platform supports them, so
-  the compositor only updates the changed screen region.
+  the compositor only updates the changed screen region. Not done yet.
+- TODO (Phase 3): with a render thread, the dirty rows must be copied under the
+  grid lock; `renderer_draw` currently reads the grid directly.
 
 ### 1.4 `app/` — wiring
 
 Owns the main loop. Reserves the arena, then creates the window, pty,
 rasterizer, GPU context and renderer, and connects them. Loads config.
+
+**Interactive app (Linux only for now).** `src/app/main.cpp` (`simpleTerminal [-e cmd args...]`,
+`$SHELL` by default; Windows builds a stub, `main_stub.cpp`, until Phase 4). Startup order:
+reserve the arena, take the pty read buffer, open the font, window, GPU context and renderer
+(sized for the largest grid, 256 x 512 cells), then `terminal_init` (last, so that
+`terminal_resize` can rewind the arena), then spawn the child. The loop is single-threaded.
+Each turn: flush queued key bytes, handle all window events (Close, Expose, Key, Resize;
+this also catches events xcb read while drawing, which `poll()` would not see), draw and
+present one frame if anything changed (then start the turn again), else `poll()` on the X
+connection and the pty (no timeout; 5 ms while keys or replies wait for a full pty; only
+EINTR is retried), and read the pty (at most 16 reads of 64 KiB per wake, so a flood does not
+starve keys and frames), feed the parser and queue
+terminal replies for the child. A burst
+of Resize events is applied once: cells = window pixels / cell size (at least 1, at most the
+limits above), `terminal_resize`, `pty_resize`, `renderer_resize`. Keys go through
+`key_encode` into a small outbound buffer that is flushed to the pty. The loop ends on Close
+(the child is killed by `pty_close`) or on end of file from the pty (the app returns the
+child's exit code). No scrollback yet (0 lines; the UI is Phase 5). The app uses `poll()`
+itself because it is Linux-only for now; the Phase 3 threads replace this wait.
 
 **Headless driver (Linux only for now).** `src/app/headless_run.{hpp,cpp}`
 (library `st_headless_lib`) is the main loop without a window: `headless_run`
@@ -224,6 +301,7 @@ std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms)
 // Waits for the child and reaps it: exit code, or 128 + signal. errc::timed_out on timeout;
 // a second call after success gives errc::no_child_process.
 std::expected<int, std::error_code> pty_wait_child(Pty& pty, int timeout_ms);
+int pty_event_fd(const Pty& pty) noexcept;   // fd that is readable when pty_read would not block, -1 if closed; for poll()
 void pty_close(Pty& pty) noexcept;   // close, kill (SIGKILL) and reap if needed; safe to call twice
 // pty_linux.cpp / pty_win32.cpp
 ```
@@ -232,76 +310,97 @@ void pty_close(Pty& pty) noexcept;   // close, kill (SIGKILL) and reap if needed
 `pty_read` until it reports "try again". The Windows ConPTY backend is not
 implemented yet; how it fits this non-blocking contract is still open.
 
-### 2.2 Window (sketch)
+### 2.2 Window
 
 ```cpp
-// src/platform/window.hpp
-enum class EventKind { Key, Text, MouseButton, MouseMove, Scroll,
-                       Resize, Focus, Close };
+// src/platform/window.hpp (implemented: linux/window_xcb.cpp; Win32 later)
+enum class EventKind : uint8_t { Expose, Resize, Close, Key };  // mouse, Focus come later
 
 struct Event {
-  EventKind kind;
-  uint32_t  key = 0, mods = 0;   // Key, MouseButton
-  char32_t  text = 0;            // Text (already translated by the OS)
-  int32_t   x = 0, y = 0;        // mouse position or new size in pixels
+  EventKind kind; int32_t width, height;           // Resize
+  uint32_t keysym; uint8_t mods;                   // Key: X11 keysym, kKeyModShift/Ctrl/Alt bits
+  uint8_t text_len; std::array<char, 16> text;     // Key: UTF-8 the key types (Ctrl+C gives "\x03")
 };
 
-struct Window { std::uintptr_t handles[4]; };  // xcb_connection_t*, xcb_window_t / HWND; cast in the .cpp
+// Linux: handles = { xcb_connection_t*, xcb_window_t, screen number, WM_DELETE_WINDOW atom,
+// xkb_context*, xkb_keymap*, xkb_state* }.
+// width/height track the client size. Destructor calls window_close.
+struct Window { std::array<std::uintptr_t, 8> handles; int32_t width, height; };
 
 std::expected<void, std::error_code> window_create(Window& out, std::string_view title,
-                                                   int width, int height);
-// Blocks until at least one event; fills `out`, returns how many.
-std::expected<size_t, std::error_code> window_wait_events(Window& w, std::span<Event> out);
-void window_wake(Window& w);                    // unblock window_wait_events from another thread
-std::expected<void, std::error_code> window_set_clipboard(Window& w, std::string_view utf8);
-// Copies clipboard text into `out`; returns the number of bytes written.
-std::expected<size_t, std::error_code> window_clipboard(Window& w, std::span<char> out);
-void* window_native_handle(const Window& w);    // xcb_window_t / HWND, for the GPU context
-// window_xcb.cpp / window_win32.cpp
+                                                   int32_t width, int32_t height);
+// timeout_ms: 0 = poll, < 0 = wait forever. Returns how many events were written.
+// Bursts of Expose are merged into one. Must be called from the creating thread.
+std::expected<size_t, std::error_code> window_wait_events(Window& w, std::span<Event> out,
+                                                          int timeout_ms);
+int window_event_fd(const Window& w) noexcept;   // fd that is readable when events may wait, -1 if closed; for poll()
+void window_close(Window& w) noexcept;
+// Still to come: window_wake (Phase 3), clipboard, mouse events.
 ```
+
+**Keyboard.** Only key presses are reported (auto-repeat arrives as more presses). The
+window loads the layout of the X server through the XKB extension (`xkbcommon-x11`:
+`xkb_x11_keymap_new_from_device`). For each press, `window_xcb.cpp` loads the modifier and
+group bits of the event into the `xkb_state` (`xkb_state_update_mask`) and then reads the
+keysym and UTF-8 text from it, so no key-release tracking is needed and a modifier cannot get
+stuck when the focus is lost. The `mods` bits come from the same event bits (Shift, Control,
+Mod1 = Alt). A layout change after startup is not noticed (no XKB notify events yet). If the
+server has no XKB extension, the window still works but reports no Key events. To wait on
+the window and the pty together (single-threaded app, Phase 2), the app `poll()`s
+`window_event_fd` and `pty_event_fd`, then calls `window_wait_events` with timeout 0 until it
+returns fewer events than the array holds (xcb may have events queued that the fd does not
+show). Win32 has no such descriptor, so the Windows app waits another way (Phase 3/4).
+xcb hands out `malloc`ed events and replies that the caller must `free`. That is
+allocation demanded by a system library API (section 3), so `window_xcb.cpp` calls
+`std::free` on exactly those pointers and nowhere else.
 
 On Windows, `window_set_clipboard` must hand `SetClipboardData` memory from
 `GlobalAlloc`. This is an OS-required allocation (see section 3).
 
-### 2.3 FontRasterizer (sketch)
+### 2.3 FontRasterizer
 
 ```cpp
-// src/platform/font.hpp
-struct FontConfig { std::string_view family; float size_pt; float dpi; };
-struct FontMetrics { int cell_width, cell_height, baseline; };
+// src/platform/font.hpp (implemented: linux/font_freetype.cpp; DirectWrite later)
+// Linux: handles = { FT_Library, FT_Face, FcConfig* }. Destructor calls font_close.
+struct FontMetrics { int32_t cell_width, cell_height, baseline; };  // baseline: cell top -> baseline
+struct GlyphMetrics { int32_t width, height, bearing_x, bearing_y, advance; };
+struct Font { std::array<std::uintptr_t, 4> handles; FontMetrics metrics; };
 
-struct GlyphBitmap {
-  int width, height, bearing_x, bearing_y;
-  std::span<std::byte> pixels;                 // view into the caller's buffer; 8-bit alpha (or RGBA for color emoji)
-};
-
-struct FontRasterizer { std::uintptr_t handles[4]; };  // FT_Library, FT_Face / IDWriteFactory, ...
-
-std::expected<void, std::error_code> font_open(FontRasterizer& out, const FontConfig& cfg);
-FontMetrics font_metrics(const FontRasterizer& f);
-// Writes pixels into `buf`; the returned bitmap points into it.
-std::expected<GlyphBitmap, std::error_code> font_rasterize(FontRasterizer& f, char32_t cp,
-                                                           uint8_t style, std::span<std::byte> buf);
-// font_freetype.cpp / font_dwrite.cpp
+// Best fontconfig match for `family` (empty = "monospace") at `pixel_size` px per em.
+std::expected<void, std::error_code> font_open(Font& out, std::string_view family, uint32_t pixel_size);
+// 8-bit coverage, tightly packed width*height bytes, into the caller's buffer.
+// Blank glyphs (space) give width = height = 0. Color-bitmap fonts: errc::not_supported.
+std::expected<void, std::error_code> font_rasterize(const Font& f, char32_t cp,
+                                                    std::span<uint8_t> out_bitmap, GlyphMetrics& m);
+void font_close(Font& f) noexcept;
 ```
 
-### 2.4 GpuContext (sketch)
+The size is given in pixels, not points: the caller converts from point size and DPI. The
+cell is `advance('M')` wide and `ceil(ascender) + ceil(-descender)` high. Style variants
+(bold, italic) and fallback fonts are not part of this first cut; `font_rasterize` takes
+no style argument yet. FreeType and fontconfig allocate internally (section 3).
+
+### 2.4 GpuContext
 
 ```cpp
-// src/platform/gpu.hpp
-struct Rect { int x, y, w, h; };
+// src/platform/gpu.hpp (implemented: linux/gl_egl.cpp; WGL later)
+// Linux: handles = { EGLDisplay, EGLSurface, EGLContext }. Destructor calls gpu_close.
+struct GpuContext { std::array<std::uintptr_t, 4> handles; };
 
-struct GpuContext { std::uintptr_t handles[4]; };  // GLXContext / EGLContext / HGLRC, HDC
-
-// Creates an OpenGL 3.3 core context bound to the window.
-std::expected<void, std::error_code> gpu_create(GpuContext& out, void* native_window);
-void gpu_make_current(GpuContext& g);
-void gpu_set_vsync(GpuContext& g, bool on);
-// Presents the frame. Uses partial present when `damage` is non-empty
-// and the platform supports it; otherwise a full swap.
-std::expected<void, std::error_code> gpu_present(GpuContext& g, std::span<const Rect> damage);
-// gl_glx.cpp / gl_egl.cpp / gl_wgl.cpp
+// Creates an OpenGL 3.3 core context bound to the window and makes it current.
+// Debug builds (no NDEBUG) ask for a debug context and log every GL debug message.
+std::expected<void, std::error_code> gpu_create(GpuContext& out, const Window& win);
+std::expected<void, std::error_code> gpu_make_current(GpuContext& g);
+std::expected<void, std::error_code> gpu_set_vsync(GpuContext& g, bool enabled);
+std::expected<void, std::error_code> gpu_present(GpuContext& g);  // full swap; damage rects later
+void* gpu_proc_address(const char* name) noexcept;                // GL function loader
+void gpu_close(GpuContext& g) noexcept;
 ```
+
+The Linux backend is **EGL on the xcb platform** (`EGL_PLATFORM_XCB_EXT`), not GLX. GLX
+needs an Xlib `Display`, and the window layer uses xcb only; EGL accepts the xcb
+connection directly and needs no extra library beyond the GL stack. `gpu_create` reads
+the `Window::handles` layout of the same OS. Destroy the `GpuContext` before the `Window`.
 
 ### 2.5 Thread (sketch)
 
@@ -523,7 +622,7 @@ simpleTerminal/
 │   ├── core/              # parser, grid, scrollback, styles, arena (no OS calls)
 │   ├── platform/
 │   │   ├── *.hpp          # free-function headers: pty, window, font, gpu, thread, memory, log
-│   │   ├── linux/         # pty_linux.cpp, window_xcb.cpp, font_freetype.cpp, gl_glx.cpp ...
+│   │   ├── linux/         # pty_linux.cpp, window_xcb.cpp, font_freetype.cpp, gl_egl.cpp ...
 │   │   └── win32/         # pty_win32.cpp, window_win32.cpp, font_dwrite.cpp, gl_wgl.cpp ...
 │   ├── renderer/          # glyph atlas, shaders, instanced draw
 │   └── app/               # main.cpp, main loop, config
@@ -581,7 +680,7 @@ any other dependency.
 | Library | Use |
 |---|---|
 | {fmt} | Formatting into fixed buffers (rules below) |
-| xkbcommon | Keymaps |
+| xkbcommon | Keymaps (Linux: `xkbcommon` + `xkbcommon-x11` + `xcb-xkb`, in the window layer only) |
 | HarfBuzz | Ligatures and complex shaping (Phase 6 only) |
 | Catch2 | Unit tests (`tests/`) and micro-benchmarks (`bench/`) only; never linked into the app |
 

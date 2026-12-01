@@ -90,6 +90,9 @@ struct Terminal {
   std::uint32_t cols = 0;
   bool alt_active = false;
 
+  std::size_t screen_mark = 0;           // arena position after the style table; terminal_resize rewinds to it
+  std::uint32_t scrollback_lines = 0;    // as given to terminal_init; kept across a resize
+
   std::uint32_t cursor_row = 0;
   std::uint32_t cursor_col = 0;
   bool pending_wrap = false;
@@ -120,6 +123,18 @@ struct Terminal {
 // arena is left as it was.
 [[nodiscard]] std::expected<void, std::error_code> terminal_init(
     Terminal& term, Arena& arena, std::uint32_t rows, std::uint32_t cols, std::uint32_t scrollback_lines) noexcept;
+
+// Gives the terminal a new size. The grids, scrollback and tab stops are re-created from
+// the arena (content is lost until reflow exists, Phase 5): both screens are blank and
+// all dirty, the cursor is at the top left, the scroll region is the whole screen and the
+// saved cursors are clamped. Modes, pen, charsets, title and which screen is active stay.
+// Nothing may have been allocated from `arena` after terminal_init (the arena is rewound
+// to the end of the style table). Errors: invalid_argument (rows or cols is 0),
+// not_enough_memory; the terminal then keeps its old size, but its content is lost.
+[[nodiscard]] std::expected<void, std::error_code> terminal_resize(Terminal& term,
+                                                                   Arena& arena,
+                                                                   std::uint32_t rows,
+                                                                   std::uint32_t cols) noexcept;
 
 // The grid that is on screen now (main or alternate).
 [[nodiscard]] Grid& terminal_grid(Terminal& term) noexcept;

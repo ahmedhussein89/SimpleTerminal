@@ -1,4 +1,9 @@
-add_executable(simpleTerminal main.cpp)
+if(WIN32)
+  # The real app needs the ConPTY backend and the Win32 window (Phase 4).
+  add_executable(simpleTerminal main_stub.cpp)
+else()
+  add_executable(simpleTerminal main.cpp)
+endif()
 target_link_libraries(simpleTerminal PRIVATE st_renderer fmt::fmt)
 st_set_warnings(simpleTerminal)
 

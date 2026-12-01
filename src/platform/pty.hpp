@@ -61,6 +61,11 @@ struct Pty {
 // forever. Returns false on timeout or when interrupted by a signal.
 [[nodiscard]] std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms);
 
+// The descriptor that becomes readable when pty_read would not block (data or end of
+// file), to poll it next to other descriptors; -1 if the pty is closed. Linux only for now:
+// the ConPTY backend has no such descriptor (it reads on an IO thread).
+[[nodiscard]] int pty_event_fd(const Pty& pty) noexcept;
+
 // Waits for the child to exit and reaps it. Returns the exit code, or 128 + signal if it
 // was killed by a signal. timeout_ms < 0 waits forever; on timeout returns
 // std::errc::timed_out. After success the child is gone: a second call returns

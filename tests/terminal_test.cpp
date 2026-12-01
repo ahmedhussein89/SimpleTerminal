@@ -1055,7 +1055,106 @@ TEST_CASE("charsets: non-ASCII input is not translated and graphics wraps like t
   expect_eq(cursor(rig), Pos{1, 2});
 }
 
+TEST_CASE("terminal_resize re-creates both screens and resets the cursor and region", "[terminal][resize]") {
+  Rig rig;
+  init_rig(rig, 5, 10);
+  feed(rig, "\033[1;31mhello\033[2;4r\033[3;3H");
+  const std::uint16_t style_before = rig.term.style;
+  rig.term.main_grid.all_dirty = false;
 
+  expect(st::terminal_resize(rig.term, rig.arena, 8, 20).has_value());
+  expect_eq(rig.term.rows, 8);
+  expect_eq(rig.term.cols, 20);
+  expect_eq(rig.term.main_grid.rows, 8);
+  expect_eq(rig.term.alt_grid.cols, 20);
+  expect_eq(rig.term.scrollback.cols, 20);
+  expect_eq(rig.term.scrollback.capacity, kScrollbackLines);
+  expect_eq(rig.term.tab_stops.size(), 20);
+  expect_eq(cursor(rig), Pos{0, 0});
+  expect_eq(rig.term.scroll_top, 0);
+  expect_eq(rig.term.scroll_bottom, 8);
+  expect(rig.term.main_grid.all_dirty);
+  expect_eq(dump(rig), std::string(7, '\n'));    // blank rows
+  expect_eq(rig.term.tab_stops.subspan(8).front(), 1);
+  expect_eq(rig.term.tab_stops.subspan(9).front(), 0);
+  expect_eq(rig.term.style, style_before);    // the pen survives and its style index is still valid
+
+  feed(rig, "ab\033[8;20Hz\033[1;1H\033[2K");    // last cell of the new size is usable
+  expect_eq(cell_at(rig, 7, 19).codepoint, U'z');
+  expect_eq(style_at(rig, 7, 19).fg.r, 1);
+}
+
+TEST_CASE("terminal_resize shrinks, keeps modes and the active screen", "[terminal][resize]") {
+  Rig rig;
+  init_rig(rig, 6, 12);
+  feed(rig, "\033[?1h\033[?1049h\0337\033[6;12H");
+  expect(rig.term.alt_active);
+  expect(st::terminal_resize(rig.term, rig.arena, 3, 4).has_value());
+  expect(rig.term.alt_active);
+  expect(rig.term.modes.app_cursor_keys);
+  expect_eq(rig.term.alt_grid.rows, 3);
+  expect_eq(st::terminal_grid(rig.term).cols, 4);
+  expect(rig.term.saved.at(1).row <= 2);
+  expect(rig.term.saved.at(1).col <= 3);
+  feed(rig, "\033[999;999Hx\033[999B");    // stays inside the new grid
+  expect_eq(cursor(rig), Pos{2, 3});
+}
+
+TEST_CASE("terminal_resize rejects bad sizes and keeps the old size when memory runs out", "[terminal][resize]") {
+  Rig rig;
+  st::arena_init(rig.arena, block(0).first(std::size_t{2} << 20U));    // style table plus a small screen
+  expect(st::terminal_init(rig.term, rig.arena, 5, 10, 0).has_value());
+  expect_eq(st::terminal_resize(rig.term, rig.arena, 0, 10).error(), std::errc::invalid_argument);
+  expect_eq(st::terminal_resize(rig.term, rig.arena, 5, 0).error(), std::errc::invalid_argument);
+  const std::size_t used = rig.arena.used;
+
+  expect_eq(st::terminal_resize(rig.term, rig.arena, 1000, 1000).error(), std::errc::not_enough_memory);
+  expect_eq(rig.term.rows, 5);
+  expect_eq(rig.term.cols, 10);
+  expect_eq(rig.arena.used, used);
+  feed(rig, "ok");
+  expect_eq(dump(rig), "ok\n\n\n\n");
+}
+
+namespace {
+
+// A terminal of 5x10 whose arena has room for the style table plus `extra` bytes.
+void init_tight_rig(Rig& rig, std::size_t extra, std::uint32_t scrollback_lines) {
+  st::arena_init(rig.arena, block(0));
+  expect(st::terminal_init(rig.term, rig.arena, 5, 10, scrollback_lines).has_value());
+  const std::size_t room = rig.term.screen_mark + extra;
+  st::arena_init(rig.arena, block(0).first(room));
+  expect(st::terminal_init(rig.term, rig.arena, 5, 10, scrollback_lines).has_value());
+}
+
+void expect_old_size_works(Rig& rig, std::size_t used_before) {
+  expect_eq(rig.term.rows, 5);
+  expect_eq(rig.term.cols, 10);
+  expect_eq(rig.term.main_grid.cols, 10);
+  expect_eq(rig.term.alt_grid.rows, 5);
+  expect_eq(rig.arena.used, used_before);    // nothing of the failed attempt is left behind
+  feed(rig, "ok");
+  expect_eq(cell_at(rig, 0, 1).codepoint, U'k');
+  expect(st::terminal_resize(rig.term, rig.arena, 6, 12).has_value());    // and it can still resize
+  expect_eq(rig.term.cols, 12);
+}
+
+}    // namespace
+
+TEST_CASE("terminal_resize failing after the main grid fits restores the old size", "[terminal][resize]") {
+  Rig rig;
+  init_tight_rig(rig, 120'000, 0);    // a 100x100 grid is 80 KB: the main grid fits, the alternate one does not
+  const std::size_t used = rig.arena.used;
+  expect_eq(st::terminal_resize(rig.term, rig.arena, 100, 100).error(), std::errc::not_enough_memory);
+  expect_old_size_works(rig, used);
+}
+
+TEST_CASE("terminal_resize failing at the scrollback restores the old size", "[terminal][resize]") {
+  Rig rig;
+  init_tight_rig(rig, 150'000, 1000);    // old scrollback 80 KB fits; at 50 columns it is 400 KB
+  const std::size_t used = rig.arena.used;
+  expect_eq(st::terminal_resize(rig.term, rig.arena, 5, 50).error(), std::errc::not_enough_memory);
+  expect_old_size_works(rig, used);
 }
 
 TEST_CASE("grid_dump_text", "[terminal][dump]") {

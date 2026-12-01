@@ -278,6 +278,10 @@ std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms)
   return errno_error();
 }
 
+int pty_event_fd(const Pty& pty) noexcept {
+  return fd_at(pty, kMasterIndex);
+}
+
 std::expected<int, std::error_code> pty_wait_child(Pty& pty, int timeout_ms) {
   if(pty.child_pid <= 0) {
     return std::unexpected(std::make_error_code(std::errc::no_child_process));
