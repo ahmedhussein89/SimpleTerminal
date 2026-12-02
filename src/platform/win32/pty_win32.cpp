@@ -30,6 +30,10 @@ std::expected<void, std::error_code> pty_resize(Pty& /*pty*/, std::uint16_t /*co
   return not_supported();
 }
 
+std::expected<void, std::error_code> pty_wake(Pty& /*pty*/) noexcept {
+  return not_supported();
+}
+
 int pty_event_fd(const Pty& /*pty*/) noexcept {
   return -1;
 }

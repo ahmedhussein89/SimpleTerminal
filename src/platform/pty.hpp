@@ -28,7 +28,7 @@ struct PtyConfig {
 };
 
 // Owns the pty and the child process. Linux: handles[0] = master fd,
-// handles[1] = epoll fd. The destructor kills and reaps a still-running child.
+// handles[1] = epoll fd, handles[2] = wake-up eventfd. The destructor kills and reaps a still-running child.
 struct Pty {
   std::array<std::uintptr_t, 4> handles{kPtyInvalidHandle, kPtyInvalidHandle, kPtyInvalidHandle, kPtyInvalidHandle};
   int child_pid = -1;
@@ -58,8 +58,15 @@ struct Pty {
 [[nodiscard]] std::expected<void, std::error_code> pty_resize(Pty& pty, std::uint16_t cols, std::uint16_t rows);
 
 // Waits until pty_read would not block (data or end of file). timeout_ms < 0 waits
-// forever. Returns false on timeout or when interrupted by a signal.
+// forever. Returns false on timeout, when interrupted by a signal, or when pty_wake was
+// called (the wake is consumed). If data and a wake arrive together it returns true and
+// the wake stays pending, so the next wait returns false at once.
 [[nodiscard]] std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms);
+
+// Makes a pty_wait_readable that is blocked in another thread (or the next one) return false.
+// Safe to call from any thread while the pty is open. To stop an IO thread: set an atomic
+// flag, call pty_wake, and have the thread check the flag whenever the wait returns.
+[[nodiscard]] std::expected<void, std::error_code> pty_wake(Pty& pty) noexcept;
 
 // The descriptor that becomes readable when pty_read would not block (data or end of
 // file), to poll it next to other descriptors; -1 if the pty is closed. Linux only for now:

@@ -54,7 +54,7 @@ inline constexpr std::size_t kWindowHandleCount = 8;
 // OS reads `handles` (see gpu.hpp). Linux: handles[0] = xcb_connection_t*,
 // handles[1] = xcb_window_t, handles[2] = screen number, handles[3] = WM_DELETE_WINDOW atom,
 // handles[4..6] = xkb_context*, xkb_keymap*, xkb_state* (keyboard; invalid when the X server
-// has no XKB extension, then no Key events are reported).
+// has no XKB extension, then no Key events are reported), handles[7] = wake-up eventfd.
 // `width` and `height` track the current client size in pixels.
 struct Window {
   std::array<std::uintptr_t, kWindowHandleCount> handles = window_no_handles();
@@ -77,10 +77,17 @@ struct Window {
                                                                  std::int32_t height);
 
 // Fills `out` with pending events and returns how many. timeout_ms == 0 does not block;
-// timeout_ms < 0 waits forever. Returns 0 on timeout or when interrupted by a signal.
+// timeout_ms < 0 waits forever. Returns 0 on timeout, when interrupted by a signal, or when
+// window_wake was called (the wake is consumed; it is only noticed when the call is about to
+// block, so a wake sent while events are returned stays pending for the next call).
 // Exposes are merged: a burst gives one Expose. A lost connection is
 // std::errc::connection_reset. `out` must not be empty.
 [[nodiscard]] std::expected<std::size_t, std::error_code> window_wait_events(Window& win, std::span<Event> out, int timeout_ms);
+
+// Makes a window_wait_events that is blocked (or the next one that would block) return 0. The
+// one window call that may come from any thread, while the window is open. The Win32 backend
+// (Phase 4) must provide it with the same signature.
+[[nodiscard]] std::expected<void, std::error_code> window_wake(Window& win) noexcept;
 
 // The descriptor that becomes readable when window events may be waiting (to poll it next
 // to other descriptors), or -1 if the window is closed. After it wakes, call

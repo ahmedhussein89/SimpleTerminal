@@ -5,6 +5,8 @@
 #include <string_view>
 
 #include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon-x11.h>
 #include <xkbcommon/xkbcommon.h>
@@ -23,6 +25,7 @@ constexpr std::size_t kDeleteAtomIndex = 3;
 constexpr std::size_t kXkbContextIndex = 4;
 constexpr std::size_t kXkbKeymapIndex = 5;
 constexpr std::size_t kXkbStateIndex = 6;
+constexpr std::size_t kWakeIndex = 7;
 
 // Bits of xcb_key_press_event_t::state.
 constexpr std::uint32_t kStateShift = 1U << 0U;
@@ -172,15 +175,24 @@ void set_text_property(xcb_connection_t* conn, xcb_window_t win, xcb_atom_t prop
   return count;
 }
 
-// Waits until the connection socket is readable. False on timeout or signal.
-[[nodiscard]] std::expected<bool, std::error_code> wait_readable(xcb_connection_t* conn, int wait_ms) {
-  pollfd fds{.fd = xcb_get_file_descriptor(conn), .events = POLLIN, .revents = 0};
-  const int ready = poll(&fds, 1, wait_ms);
+// Waits until the connection socket is readable. False on timeout, signal or wake-up (the
+// wake-up is consumed).
+[[nodiscard]] std::expected<bool, std::error_code> wait_readable(const Window& win, xcb_connection_t* conn, int wait_ms) {
+  const int wake_fd = static_cast<int>(win.handles.at(kWakeIndex));
+  std::array<pollfd, 2> fds{};
+  fds.at(0) = {.fd = xcb_get_file_descriptor(conn), .events = POLLIN, .revents = 0};
+  fds.at(1) = {.fd = wake_fd, .events = POLLIN, .revents = 0};
+  const int ready = poll(fds.data(), fds.size(), wait_ms);
   if(ready <= 0) {
     return false;
   }
-  if((fds.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+  if((fds.at(0).revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
     return std::unexpected(connection_error());
+  }
+  if(fds.at(0).revents == 0) {    // only the wake-up fd fired
+    std::uint64_t counter = 0;
+    [[maybe_unused]] const ssize_t got = read(wake_fd, &counter, sizeof(counter));
+    return false;
   }
   return true;
 }
@@ -286,6 +298,13 @@ std::expected<void, std::error_code> window_create(Window& out, std::string_view
   out.handles.at(kWindowIndex) = win_id;
   out.handles.at(kScreenIndex) = static_cast<std::uintptr_t>(screen_number);
   out.handles.at(kDeleteAtomIndex) = delete_window;
+  const int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if(wake < 0) {
+    const std::error_code err(errno, std::generic_category());
+    window_close(out);
+    return std::unexpected(err);
+  }
+  out.handles.at(kWakeIndex) = static_cast<std::uintptr_t>(wake);
   out.width = width;
   out.height = height;
   setup_keyboard(conn, out);
@@ -320,7 +339,7 @@ std::expected<std::size_t, std::error_code> window_wait_events(Window& win, std:
       }
       wait_ms = static_cast<int>(left.count());
     }
-    const auto readable = wait_readable(conn, wait_ms);
+    const auto readable = wait_readable(win, conn, wait_ms);
     if(!readable) {
       return std::unexpected(readable.error());
     }
@@ -328,6 +347,14 @@ std::expected<std::size_t, std::error_code> window_wait_events(Window& win, std:
       return count;
     }
   }
+}
+
+std::expected<void, std::error_code> window_wake(Window& win) noexcept {
+  const std::uint64_t one = 1;
+  if(write(static_cast<int>(win.handles.at(kWakeIndex)), &one, sizeof(one)) < 0) {
+    return std::unexpected(std::error_code(errno, std::generic_category()));
+  }
+  return {};
 }
 
 int window_event_fd(const Window& win) noexcept {
@@ -341,6 +368,9 @@ void window_close(Window& win) noexcept {
   xkb_state_unref(xkb_object<xkb_state>(win, kXkbStateIndex));
   xkb_keymap_unref(xkb_object<xkb_keymap>(win, kXkbKeymapIndex));
   xkb_context_unref(xkb_object<xkb_context>(win, kXkbContextIndex));
+  if(win.handles.at(kWakeIndex) != kWindowInvalidHandle) {
+    close(static_cast<int>(win.handles.at(kWakeIndex)));
+  }
   if(win.handles.at(kConnectionIndex) != kWindowInvalidHandle) {
     xcb_connection_t* conn = connection_of(win);
     xcb_destroy_window(conn, window_id_of(win));

@@ -335,7 +335,10 @@ std::expected<size_t, std::error_code> window_wait_events(Window& w, std::span<E
                                                           int timeout_ms);
 int window_event_fd(const Window& w) noexcept;   // fd that is readable when events may wait, -1 if closed; for poll()
 void window_close(Window& w) noexcept;
-// Still to come: window_wake (Phase 3), clipboard, mouse events.
+// Callable from any thread: makes a blocked (or the next) window_wait_events return 0.
+// Linux: an eventfd polled next to the xcb socket. Win32 (Phase 4) must offer the same call.
+std::expected<void, std::error_code> window_wake(Window& w) noexcept;
+// Still to come: clipboard, mouse events.
 ```
 
 **Keyboard.** Only key presses are reported (auto-repeat arrives as more presses). The
@@ -608,8 +611,8 @@ How it works:
 - Input and window events stay on the main thread, because both Win32 and
   X11 expect window calls from the thread that created the window.
 
-On Linux the IO thread can use `epoll` to wait on the pty and a wake-up fd
-(for shutdown). On Windows it does a blocking `ReadFile` on the ConPTY
+On Linux the IO thread waits with `epoll` on the pty and a wake-up eventfd
+(`pty_wait_readable` returns false after `pty_wake`; shutdown = set an atomic flag, `pty_wake`, join). On Windows it does a blocking `ReadFile` on the ConPTY
 output pipe.
 
 ---

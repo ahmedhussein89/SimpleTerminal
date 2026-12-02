@@ -169,9 +169,12 @@ glyph atlas task lands (Phase 5).
       `src/platform/thread.hpp`, `src/platform/linux/thread_linux.cpp`
       (`pthread_create`), `src/platform/win32/thread_win32.cpp` (full `CreateThread`
       implementation, not yet compiled; the Windows CI job checks it). Done when: a unit test starts and joins a thread.
-- [ ] Wake and shutdown handles. Goal: threads can be woken and stopped. Files:
+- [x] Wake and shutdown handles. Goal: threads can be woken and stopped. Files:
       pty wake/shutdown fd, `window_wake` (Architecture.md:338, 607). Done
-      when: a blocked IO or render thread exits promptly on request.
+      when: a blocked IO or render thread exits promptly on request. Linux done
+      (`pty_wake`, `window_wake`, eventfds; tests in `pty_test.cpp`, `window_test.cpp`).
+      Phase 4 must provide the same two functions on Windows (`window_wake` e.g. via
+      `PostMessage`/event object; `pty_wake` e.g. `CancelIoEx` on the ConPTY read).
 - [ ] `gpu_release_current`. Goal: the render thread can own the GL context.
       Files: `src/platform/gpu.hpp`, `src/platform/linux/gl_egl.cpp`. Done
       when: the main thread releases the context and the render thread makes

@@ -8,6 +8,7 @@
 
 #include <fcntl.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +21,7 @@ namespace {
 
 constexpr std::size_t kMasterIndex = 0;
 constexpr std::size_t kEpollIndex = 1;
+constexpr std::size_t kWakeIndex = 2;
 
 constexpr std::size_t kMaxArgv = 32;
 constexpr std::size_t kMaxEnv = 512;
@@ -195,7 +197,21 @@ std::expected<void, std::error_code> pty_spawn(Pty& out, const PtyConfig& cfg) {
   set_fd(out, kEpollIndex, epoll_fd);
   epoll_event event{};
   event.events = EPOLLIN;
+  event.data.u32 = kMasterIndex;
   if(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, master, &event) < 0) {
+    const auto err = errno_error();
+    pty_close(out);
+    return err;
+  }
+  const int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if(wake < 0) {
+    const auto err = errno_error();
+    pty_close(out);
+    return err;
+  }
+  set_fd(out, kWakeIndex, wake);
+  event.data.u32 = kWakeIndex;
+  if(epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake, &event) < 0) {
     const auto err = errno_error();
     pty_close(out);
     return err;
@@ -267,15 +283,31 @@ std::expected<void, std::error_code> pty_resize(Pty& pty, std::uint16_t cols, st
 }
 
 std::expected<bool, std::error_code> pty_wait_readable(Pty& pty, int timeout_ms) {
-  epoll_event event{};
-  const int ready = epoll_wait(fd_at(pty, kEpollIndex), &event, 1, timeout_ms);
-  if(ready > 0) {
-    return true;    // EPOLLIN or EPOLLHUP: either way pty_read will not block.
+  std::array<epoll_event, 2> events{};
+  const int ready = epoll_wait(fd_at(pty, kEpollIndex), events.data(), static_cast<int>(events.size()), timeout_ms);
+  if(ready < 0) {
+    return errno == EINTR ? std::expected<bool, std::error_code>(false) : errno_error();
   }
-  if(ready == 0 || errno == EINTR) {
-    return false;
+  bool woken = false;
+  for(const epoll_event& event : std::span(events).first(static_cast<std::size_t>(ready))) {
+    if(event.data.u32 == kMasterIndex) {
+      return true;    // EPOLLIN or EPOLLHUP: either way pty_read will not block.
+    }
+    woken = true;
   }
-  return errno_error();
+  if(woken) {
+    std::uint64_t counter = 0;
+    [[maybe_unused]] const ssize_t got = read(fd_at(pty, kWakeIndex), &counter, sizeof(counter));
+  }
+  return false;
+}
+
+std::expected<void, std::error_code> pty_wake(Pty& pty) noexcept {
+  const std::uint64_t one = 1;
+  if(write(fd_at(pty, kWakeIndex), &one, sizeof(one)) < 0) {
+    return errno_error();
+  }
+  return {};
 }
 
 int pty_event_fd(const Pty& pty) noexcept {
@@ -310,6 +342,7 @@ std::expected<int, std::error_code> pty_wait_child(Pty& pty, int timeout_ms) {
 void pty_close(Pty& pty) noexcept {
   close_fd(pty, kMasterIndex);
   close_fd(pty, kEpollIndex);
+  close_fd(pty, kWakeIndex);
   if(pty.child_pid > 0) {
     kill(pty.child_pid, SIGKILL);
     int status = 0;

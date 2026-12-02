@@ -1,14 +1,17 @@
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <span>
 #include <string_view>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "platform/pty.hpp"
+#include "platform/thread.hpp"
 
 namespace {
 
@@ -16,6 +19,10 @@ constexpr int kStepMs = 100;
 constexpr std::size_t kOutputBytes = 4096;
 constexpr std::size_t kScratchBytes = 16;
 constexpr auto kDeadline = std::chrono::seconds(10);
+constexpr auto kSettle = std::chrono::milliseconds(100);
+constexpr auto kPollNap = std::chrono::milliseconds(1);
+constexpr auto kPrompt = std::chrono::seconds(1);
+constexpr int kShortWaitMs = 20;
 
 struct Output {
   std::array<char, kOutputBytes> data{};
@@ -44,6 +51,23 @@ void read_until_eof(st::Pty& pty, Output& out) {
     }
     out.size += *count;
   }
+}
+
+// What an IO thread does: wait on the pty until asked to stop.
+struct WaitJob {
+  st::Pty* pty = nullptr;
+  std::atomic<bool> stop{false};
+  std::atomic<bool> done{false};
+};
+
+void wait_until_stopped(void* arg) {
+  auto& job = *static_cast<WaitJob*>(arg);
+  while(!job.stop.load()) {
+    if(!st::pty_wait_readable(*job.pty, -1).has_value()) {
+      break;
+    }
+  }
+  job.done.store(true);
 }
 
 }    // namespace
@@ -149,7 +173,7 @@ TEST_CASE("pty_read and pty_wait_readable do not block on a quiet child", "[pty]
   st::Pty pty;
   REQUIRE(st::pty_spawn(pty, {.shell = "/bin/sh", .args = args}).has_value());
 
-  const auto ready = st::pty_wait_readable(pty, 20);
+  const auto ready = st::pty_wait_readable(pty, kShortWaitMs);
   REQUIRE(ready.has_value());
   CHECK_FALSE(*ready);
 
@@ -175,4 +199,44 @@ TEST_CASE("pty_close kills and reaps a running child", "[pty]") {
   // Reaped: the pid no longer exists, so signal 0 fails with ESRCH.
   CHECK(kill(pid, 0) == -1);
   CHECK(errno == ESRCH);
+}
+
+TEST_CASE("pty_wake stops a thread blocked in pty_wait_readable", "[pty]") {
+  const std::array<std::string_view, 2> args{"-c", "sleep 30"};
+  st::Pty pty;
+  REQUIRE(st::pty_spawn(pty, {.shell = "/bin/sh", .args = args}).has_value());
+
+  WaitJob job;
+  job.pty = &pty;
+  st::Thread thread;
+  REQUIRE(st::thread_start(thread, wait_until_stopped, &job).has_value());
+  std::this_thread::sleep_for(kSettle);
+  CHECK_FALSE(job.done.load());    // really blocked: the child prints nothing
+
+  job.stop.store(true);
+  REQUIRE(st::pty_wake(pty).has_value());
+  const auto start = std::chrono::steady_clock::now();
+  while(!job.done.load() && std::chrono::steady_clock::now() - start < kDeadline) {
+    std::this_thread::sleep_for(kPollNap);
+  }
+  const bool prompt = job.done.load() && std::chrono::steady_clock::now() - start < kPrompt;
+  // If the wake is broken the thread is still blocked: stop it for good so the join cannot hang.
+  job.stop.store(true);
+  [[maybe_unused]] const auto again = st::pty_wake(pty);
+  REQUIRE(st::thread_join(thread).has_value());
+  CHECK(prompt);
+}
+
+TEST_CASE("pty_wake before the wait makes it return false once", "[pty]") {
+  const std::array<std::string_view, 2> args{"-c", "sleep 30"};
+  st::Pty pty;
+  REQUIRE(st::pty_spawn(pty, {.shell = "/bin/sh", .args = args}).has_value());
+
+  REQUIRE(st::pty_wake(pty).has_value());
+  const auto woken = st::pty_wait_readable(pty, -1);
+  REQUIRE(woken.has_value());
+  CHECK_FALSE(*woken);
+  const auto idle = st::pty_wait_readable(pty, 20);    // the wake was consumed
+  REQUIRE(idle.has_value());
+  CHECK_FALSE(*idle);
 }
