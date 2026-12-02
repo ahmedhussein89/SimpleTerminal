@@ -165,10 +165,10 @@ glyph atlas task lands (Phase 5).
 
 **Goal:** Make it fast by design, and measure it against other terminals.
 
-- [ ] Native thread wrapper. Goal: no `std::thread`. Files:
+- [x] Native thread wrapper. Goal: no `std::thread`. Files:
       `src/platform/thread.hpp`, `src/platform/linux/thread_linux.cpp`
-      (`pthread_create`), `src/platform/win32/thread_win32.cpp` (stub until
-      Phase 4). Done when: a unit test starts and joins a thread.
+      (`pthread_create`), `src/platform/win32/thread_win32.cpp` (full `CreateThread`
+      implementation, not yet compiled; the Windows CI job checks it). Done when: a unit test starts and joins a thread.
 - [ ] Wake and shutdown handles. Goal: threads can be woken and stopped. Files:
       pty wake/shutdown fd, `window_wake` (Architecture.md:338, 607). Done
       when: a blocked IO or render thread exits promptly on request.

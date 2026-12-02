@@ -1,7 +1,7 @@
 if(WIN32)
-  set(ST_PLATFORM_SOURCES win32/platform_win32.cpp win32/memory_win32.cpp win32/log_win32.cpp win32/pty_win32.cpp)
+  set(ST_PLATFORM_SOURCES win32/platform_win32.cpp win32/memory_win32.cpp win32/log_win32.cpp win32/pty_win32.cpp win32/thread_win32.cpp)
 else()
-  set(ST_PLATFORM_SOURCES linux/platform_linux.cpp linux/memory_linux.cpp linux/log_linux.cpp linux/pty_linux.cpp
+  set(ST_PLATFORM_SOURCES linux/platform_linux.cpp linux/memory_linux.cpp linux/log_linux.cpp linux/pty_linux.cpp linux/thread_linux.cpp
                           linux/window_xcb.cpp linux/gl_egl.cpp linux/font_freetype.cpp)
 endif()
 
@@ -9,6 +9,8 @@ add_library(st_platform STATIC ${ST_PLATFORM_SOURCES})
 target_include_directories(st_platform PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(st_platform PUBLIC fmt::fmt)
 if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  target_link_libraries(st_platform PRIVATE Threads::Threads)
   # X11 through xcb (no Xlib) and OpenGL through EGL. Dev packages: libxcb1-dev libegl-dev libgl-dev.
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(ST_XCB REQUIRED IMPORTED_TARGET xcb)

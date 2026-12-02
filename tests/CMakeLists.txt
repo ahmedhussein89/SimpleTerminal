@@ -14,7 +14,7 @@ target_link_libraries(st_renderer_tests PRIVATE st_renderer Catch2::Catch2WithMa
 st_set_warnings(st_renderer_tests)
 catch_discover_tests(st_renderer_tests)
 
-add_executable(st_platform_tests memory_test.cpp log_off_test.cpp)
+add_executable(st_platform_tests memory_test.cpp log_off_test.cpp thread_test.cpp)
 if(NOT WIN32)
   # Captures fd 2 through a pipe; POSIX only.
   target_sources(st_platform_tests PRIVATE log_test.cpp)
