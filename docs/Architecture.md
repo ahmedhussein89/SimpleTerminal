@@ -184,10 +184,18 @@ show OpenGL on Windows is a bottleneck.
   needs RenderDoc).
 - **Only dirty rows are re-uploaded** to the instance buffer. The renderer keeps a
   CPU copy of the instance buffer in the arena (sized once for the largest grid at
-  `renderer_init`). `renderer_draw` rebuilds the rows that are dirty in the `Grid`
-  (plus the old and new cursor row when the cursor moved), uploads each contiguous
-  run with one `glBufferSubData`, and calls `grid_clear_dirty`. Resize
-  (`renderer_resize`) sets the pixel and cell size and forces a full upload.
+  `renderer_init`). A frame has two steps. **`renderer_snapshot`** (the caller holds
+  the grid lock) rebuilds the instances of the rows that are dirty in the `Grid` (plus
+  the old and new cursor row when the cursor moved) into that CPU copy, marks them in
+  a per-row `row_pending` array, and **clears the grid's dirty flags in the same locked
+  section: the snapshot owns the clearing**. **`renderer_draw`** (no lock) reads only
+  the renderer's own snapshot (`RenderSnapshot`: instances, pending rows, cursor state),
+  never the `Grid`, `StyleTable` or terminal; it uploads each pending run with one
+  `glBufferSubData`, clears the pending marks and draws. Pending marks accumulate, so
+  several snapshots before one draw (frame coalescing) lose nothing. The renderer
+  has no mutex; the app owns it. Snapshot and draw run on the same (render) thread, so
+  the snapshot buffers need no lock of their own. Resize (`renderer_resize`) sets the
+  pixel and cell size and forces a full snapshot.
 - **Colors and attributes.** `ColorKind::Default` uses fixed default colors,
   `Indexed` the 256-color xterm palette, `Rgb` is used as given. Inverse and
   invisible are applied on the CPU. Not drawn yet: bold, faint, italic, blink (one
@@ -200,14 +208,13 @@ show OpenGL on Windows is a bottleneck.
   must bundle that header (`gl_loader.cpp` and `gl_renderer.cpp` are only built
   with `if(NOT WIN32)` for now).
 - **Files.** `cell_instances.{hpp,cpp}` is pure CPU code (palette, glyph slot,
-  `fill_row_instances`) and is unit-tested headless (`tests/renderer_test.cpp`).
-  `gl_renderer.{hpp,cpp}` has `Renderer` plus `renderer_init`, `renderer_resize`,
-  `renderer_draw`, `renderer_close`. The GL parts are checked by eye with
-  `st_window_smoke` and the debug context, not in ctest.
+  `fill_row_instances`, `RenderSnapshot` with `snapshot_init/resize/take`) and is
+  unit-tested headless (`tests/renderer_test.cpp`). `gl_renderer.{hpp,cpp}` has
+  `Renderer` plus `renderer_init`, `renderer_resize`, `renderer_snapshot` (a thin
+  wrapper over `snapshot_take`), `renderer_draw`, `renderer_close`. The GL parts are
+  checked by eye with `st_window_smoke` and the debug context, not in ctest.
 - **Partial present / damage rects** where the platform supports them, so
   the compositor only updates the changed screen region. Not done yet.
-- TODO (Phase 3): with a render thread, the dirty rows must be copied under the
-  grid lock; `renderer_draw` currently reads the grid directly.
 
 ### 1.4 `app/` — wiring
 

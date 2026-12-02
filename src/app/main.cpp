@@ -188,7 +188,11 @@ void handle_key(App& app, const st::Event& event) {
 
 [[nodiscard]] bool draw_frame(App& app) {
   const st::RenderCursor cursor{.row = app.term.cursor_row, .col = app.term.cursor_col, .visible = app.term.modes.cursor_visible};
-  if(auto done = st::renderer_draw(app.renderer, st::terminal_grid(app.term), app.term.styles, cursor); !done) {
+  if(auto done = st::renderer_snapshot(app.renderer, st::terminal_grid(app.term), app.term.styles, cursor); !done) {
+    ST_LOG_ERROR("renderer_snapshot: {}", done.error().message());
+    return false;
+  }
+  if(auto done = st::renderer_draw(app.renderer); !done) {
     ST_LOG_ERROR("renderer_draw: {}", done.error().message());
     return false;
   }

@@ -295,20 +295,18 @@ void set_cell_uniforms(Renderer& rend) {
   if(auto built = build_atlas(rend, font, arena); !built) {
     return built;
   }
-  const auto instances = arena_alloc_array<CellInstance>(arena, max_cells);
-  if(!instances) {
-    return std::unexpected(instances.error());
+  if(auto made = snapshot_init(rend.snap, arena, max_cells); !made) {
+    return made;
   }
-  rend.instances = *instances;
   build_instance_buffer(rend, max_cells);
   return check_gl_error(rend, "renderer_init");
 }
 
 // Sends rows [first, last) of the CPU instance copy to the GPU.
 void upload_rows(const Renderer& rend, std::uint32_t first, std::uint32_t last) {
-  const std::size_t begin = static_cast<std::size_t>(first) * rend.cols;
+  const std::size_t begin = static_cast<std::size_t>(first) * rend.snap.cols;
   const std::span<const CellInstance> part =
-      std::span(rend.instances).subspan(begin, static_cast<std::size_t>(last - first) * rend.cols);
+      std::span<const CellInstance>(rend.snap.instances).subspan(begin, static_cast<std::size_t>(last - first) * rend.snap.cols);
   rend.gl.buffer_sub_data(
       GL_ARRAY_BUFFER, static_cast<GLintptr>(begin * kCellInstanceBytes), static_cast<GLsizeiptr>(part.size_bytes()), part.data());
 }
@@ -322,7 +320,7 @@ std::expected<void, std::error_code> renderer_init(Renderer& renderer, const Fon
   if(!built) {
     renderer_close(renderer);
     arena_reset_to(arena, arena_start);
-    renderer.instances = {};
+    renderer.snap = RenderSnapshot{};
   }
   return built;
 }
@@ -332,14 +330,11 @@ std::expected<void, std::error_code> renderer_resize(
   if(width <= 0 || height <= 0 || rows == 0 || cols == 0) {
     return fail(std::errc::invalid_argument);
   }
-  if(static_cast<std::size_t>(rows) * cols > renderer.instances.size()) {
-    return fail(std::errc::not_enough_memory);
+  if(auto sized = snapshot_resize(renderer.snap, rows, cols); !sized) {
+    return sized;
   }
   renderer.width = width;
   renderer.height = height;
-  renderer.rows = rows;
-  renderer.cols = cols;
-  renderer.upload_all = true;
   const GlFunctions& api = renderer.gl;
   api.use_program(renderer.program);
   api.uniform2f(renderer.loc_viewport, static_cast<float>(width), static_cast<float>(height));
@@ -347,38 +342,29 @@ std::expected<void, std::error_code> renderer_resize(
   return {};
 }
 
-std::expected<void, std::error_code> renderer_draw(Renderer& renderer,
-                                                   Grid& grid,
-                                                   const StyleTable& styles,
-                                                   const RenderCursor& cursor) {
-  if(renderer.rows == 0 || grid.rows != renderer.rows || grid.cols != renderer.cols) {
+std::expected<void, std::error_code> renderer_snapshot(Renderer& renderer,
+                                                       Grid& grid,
+                                                       const StyleTable& styles,
+                                                       const RenderCursor& cursor) {
+  return snapshot_take(renderer.snap, grid, styles, cursor);
+}
+
+std::expected<void, std::error_code> renderer_draw(Renderer& renderer) {
+  const RenderSnapshot& snap = renderer.snap;
+  if(snap.rows == 0) {
     return fail(std::errc::invalid_argument);
   }
   const GlFunctions& api = renderer.gl;
-  const std::uint32_t rows = renderer.rows;
-  const std::uint32_t cols = renderer.cols;
-
-  // Which rows to rebuild: dirty rows, and the old and new cursor row if the cursor moved
-  // or appeared or went away (cursor movement does not dirty a grid row).
-  const bool cursor_now = cursor.visible && cursor.row < rows && cursor.col < cols;
-  const bool cursor_changed = cursor_now != renderer.cursor_drawn ||
-      (cursor_now && (cursor.row != renderer.cursor_row || cursor.col != renderer.cursor_col));
+  const std::span<std::uint8_t> pending = renderer.snap.row_pending;    // draw clears the marks it uploads
+  const std::uint32_t rows = snap.rows;
 
   api.bind_vertex_array(renderer.vao);
   api.bind_buffer(GL_ARRAY_BUFFER, renderer.instance_buffer);
   std::uint32_t uploaded = 0;
   std::uint32_t run_begin = rows;    // first row of the run being collected; `rows` = no run
   for(std::uint32_t row = 0; row < rows; ++row) {
-    const bool is_new_cursor_row = cursor_now && row == cursor.row;
-    const bool is_old_cursor_row = renderer.cursor_drawn && row == renderer.cursor_row;
-    const bool rebuild = renderer.upload_all || grid_row_dirty(grid, row) ||
-        (cursor_changed && (is_new_cursor_row || is_old_cursor_row));
-    if(rebuild) {
-      const std::size_t begin = static_cast<std::size_t>(row) * cols;
-      fill_row_instances(std::span(renderer.instances).subspan(begin, cols),
-                         grid_row(grid, row),
-                         styles,
-                         is_new_cursor_row ? cursor.col : kNoCursorColumn);
+    if(span_at(pending, row) != 0) {
+      span_at(pending, row) = 0;
       run_begin = run_begin == rows ? row : run_begin;
     } else if(run_begin != rows) {
       upload_rows(renderer, run_begin, row);
@@ -390,11 +376,6 @@ std::expected<void, std::error_code> renderer_draw(Renderer& renderer,
     upload_rows(renderer, run_begin, rows);
     uploaded += rows - run_begin;
   }
-  grid_clear_dirty(grid);
-  renderer.upload_all = false;
-  renderer.cursor_drawn = cursor_now;
-  renderer.cursor_row = cursor.row;
-  renderer.cursor_col = cursor.col;
 
   api.viewport(0, 0, renderer.width, renderer.height);
   api.clear_color(channel(kDefaultBackground, 0), channel(kDefaultBackground, 1), channel(kDefaultBackground, 2), 1.0F);
@@ -402,7 +383,7 @@ std::expected<void, std::error_code> renderer_draw(Renderer& renderer,
   api.use_program(renderer.program);
   api.active_texture(GL_TEXTURE0);
   api.bind_texture(GL_TEXTURE_2D, renderer.atlas_texture);
-  api.draw_arrays_instanced(GL_TRIANGLE_STRIP, 0, kStripVertices, static_cast<GLsizei>(static_cast<std::size_t>(rows) * cols));
+  api.draw_arrays_instanced(GL_TRIANGLE_STRIP, 0, kStripVertices, static_cast<GLsizei>(static_cast<std::size_t>(rows) * snap.cols));
 
   renderer.stats.draw_calls = 1;
   renderer.stats.rows_uploaded = uploaded;

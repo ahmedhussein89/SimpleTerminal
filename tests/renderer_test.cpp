@@ -1,12 +1,16 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <system_error>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/arena.hpp"
 #include "core/cell.hpp"
+#include "core/grid.hpp"
+#include "core/span_at.hpp"
 #include "core/style.hpp"
 #include "renderer/cell_instances.hpp"
 
@@ -125,4 +129,139 @@ TEST_CASE("fill_row_instances handles inverse, invisible, wide tail and the curs
   st::fill_row_instances(out, row, fixture.styles, 0);
   REQUIRE(out.at(0).fg == kRedBytes);
   REQUIRE(out.at(0).bg == kBlueBytes);
+}
+
+TEST_CASE("snapshot_take copies dirty rows, owns the dirty flags and is independent of the grid afterwards", "[renderer]") {
+  constexpr std::uint32_t kRows = 3;
+  constexpr std::uint32_t kCols = 4;
+  alignas(kAlign) static std::array<std::byte, kBlockSize> storage;
+  st::Arena arena;
+  st::arena_init(arena, storage);
+  st::StyleTable styles;
+  REQUIRE(st::style_table_init(styles, arena, kCapacity).has_value());
+  st::Grid grid;
+  REQUIRE(st::grid_init(grid, arena, kRows, kCols).has_value());
+  st::RenderSnapshot snap;
+  REQUIRE(st::snapshot_init(snap, arena, kRows * kCols).has_value());
+  REQUIRE(st::snapshot_resize(snap, kRows, kCols).has_value());
+  const st::RenderCursor hidden{.row = 0, .col = 0, .visible = false};
+
+  // The first snapshot takes every row (resize forces it) and clears the grid's flags.
+  st::grid_put(grid, 1, 2, U'A', 0);
+  REQUIRE(st::snapshot_take(snap, grid, styles, hidden).has_value());
+  REQUIRE_FALSE(st::grid_row_dirty(grid, 1));
+  REQUIRE(st::span_at(snap.row_pending, 0) == 1);
+  REQUIRE(st::span_at(snap.row_pending, 2) == 1);
+  REQUIRE(st::span_at(snap.instances, (1 * kCols) + 2).glyph == st::glyph_slot(U'A'));
+  std::ranges::fill(snap.row_pending, std::uint8_t{0});    // what a draw does after uploading
+
+  // Only row 1 is dirty now; then the grid changes after the snapshot.
+  st::grid_put(grid, 1, 2, U'B', 0);
+  REQUIRE(st::snapshot_take(snap, grid, styles, hidden).has_value());
+  st::grid_put(grid, 1, 2, U'C', 0);
+  st::grid_put(grid, 2, 0, U'D', 0);
+  REQUIRE(st::span_at(snap.row_pending, 0) == 0);
+  REQUIRE(st::span_at(snap.row_pending, 1) == 1);
+  REQUIRE(st::span_at(snap.row_pending, 2) == 0);
+  REQUIRE(st::span_at(snap.instances, (1 * kCols) + 2).glyph == st::glyph_slot(U'B'));    // not 'C'
+  REQUIRE(st::span_at(snap.instances, (2 * kCols) + 0).glyph == 0);                       // not 'D'
+
+  // Two snapshots before one draw add up: row 2 joins row 1.
+  REQUIRE(st::snapshot_take(snap, grid, styles, hidden).has_value());
+  REQUIRE(st::span_at(snap.row_pending, 1) == 1);
+  REQUIRE(st::span_at(snap.row_pending, 2) == 1);
+  REQUIRE(st::span_at(snap.instances, (1 * kCols) + 2).glyph == st::glyph_slot(U'C'));
+  REQUIRE(st::span_at(snap.instances, (2 * kCols) + 0).glyph == st::glyph_slot(U'D'));
+}
+
+TEST_CASE("snapshot_take rebuilds the old and new cursor rows and rejects a wrong grid size", "[renderer]") {
+  constexpr std::uint32_t kRows = 3;
+  constexpr std::uint32_t kCols = 4;
+  alignas(kAlign) static std::array<std::byte, kBlockSize> storage;
+  st::Arena arena;
+  st::arena_init(arena, storage);
+  st::StyleTable styles;
+  REQUIRE(st::style_table_init(styles, arena, kCapacity).has_value());
+  st::Grid grid;
+  REQUIRE(st::grid_init(grid, arena, kRows, kCols).has_value());
+  st::Grid other;
+  REQUIRE(st::grid_init(other, arena, kRows + 1, kCols).has_value());
+  st::RenderSnapshot snap;
+  REQUIRE(st::snapshot_init(snap, arena, kRows * kCols).has_value());
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{}).error() == std::errc::invalid_argument);    // not resized
+  REQUIRE(st::snapshot_resize(snap, kRows, kCols).has_value());
+  REQUIRE(st::snapshot_take(snap, other, styles, st::RenderCursor{}).error() == std::errc::invalid_argument);
+  REQUIRE(st::grid_row_dirty(other, 0));    // untouched on error
+
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{.row = 0, .col = 1, .visible = true}).has_value());
+  REQUIRE(st::span_at(snap.instances, 1).bg == st::kDefaultForeground);    // cursor cell is inverted
+  std::ranges::fill(snap.row_pending, std::uint8_t{0});
+
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{.row = 2, .col = 3, .visible = true}).has_value());
+  REQUIRE(st::span_at(snap.row_pending, 0) == 1);    // old cursor row
+  REQUIRE(st::span_at(snap.row_pending, 1) == 0);
+  REQUIRE(st::span_at(snap.row_pending, 2) == 1);    // new cursor row
+  REQUIRE(st::span_at(snap.instances, 1).bg == st::kDefaultBackground);
+  REQUIRE(st::span_at(snap.instances, (2 * kCols) + 3).bg == st::kDefaultForeground);
+}
+
+TEST_CASE("snapshot_init and snapshot_resize check their sizes", "[renderer]") {
+  constexpr std::uint32_t kRows = 3;
+  constexpr std::uint32_t kCols = 4;
+  constexpr std::uint32_t kTooManyCells = 1U << 30U;    // far more than the test arena holds
+  alignas(kAlign) static std::array<std::byte, kBlockSize> storage;
+  st::Arena arena;
+  st::arena_init(arena, storage);
+  st::StyleTable styles;
+  REQUIRE(st::style_table_init(styles, arena, kCapacity).has_value());
+  st::Grid grid;
+  REQUIRE(st::grid_init(grid, arena, kRows, kCols).has_value());
+
+  st::RenderSnapshot snap;
+  REQUIRE(st::snapshot_init(snap, arena, 0).error() == std::errc::invalid_argument);
+  const std::size_t mark = st::arena_mark(arena);
+  REQUIRE(st::snapshot_init(snap, arena, kTooManyCells).error() == std::errc::not_enough_memory);
+  REQUIRE(st::arena_mark(arena) == mark);    // arena left as it was
+
+  REQUIRE(st::snapshot_init(snap, arena, kRows * kCols).has_value());
+  REQUIRE(st::snapshot_resize(snap, 0, kCols).error() == std::errc::invalid_argument);
+  REQUIRE(st::snapshot_resize(snap, kRows, 0).error() == std::errc::invalid_argument);
+  REQUIRE(st::snapshot_resize(snap, kRows + 1, kCols).error() == std::errc::not_enough_memory);
+
+  // A resize after a snapshot forces a full one again and drops stale pending marks.
+  REQUIRE(st::snapshot_resize(snap, kRows, kCols).has_value());
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{.row = 0, .col = 0, .visible = false}).has_value());
+  REQUIRE_FALSE(snap.upload_all);
+  REQUIRE(st::span_at(snap.row_pending, 0) == 1);
+  REQUIRE(st::snapshot_resize(snap, kRows - 1, kCols).has_value());
+  REQUIRE(snap.upload_all);
+  REQUIRE(st::span_at(snap.row_pending, 0) == 0);
+  REQUIRE(st::span_at(snap.row_pending, kRows - 1) == 0);
+}
+
+TEST_CASE("snapshot_take rebuilds the old cursor row when the cursor is hidden", "[renderer]") {
+  constexpr std::uint32_t kRows = 3;
+  constexpr std::uint32_t kCols = 4;
+  constexpr std::uint32_t kCursorRow = 1;
+  constexpr std::size_t kCursorCell = std::size_t{kCursorRow} * kCols;
+  alignas(kAlign) static std::array<std::byte, kBlockSize> storage;
+  st::Arena arena;
+  st::arena_init(arena, storage);
+  st::StyleTable styles;
+  REQUIRE(st::style_table_init(styles, arena, kCapacity).has_value());
+  st::Grid grid;
+  REQUIRE(st::grid_init(grid, arena, kRows, kCols).has_value());
+  st::RenderSnapshot snap;
+  REQUIRE(st::snapshot_init(snap, arena, kRows * kCols).has_value());
+  REQUIRE(st::snapshot_resize(snap, kRows, kCols).has_value());
+
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{.row = kCursorRow, .col = 0, .visible = true}).has_value());
+  REQUIRE(st::span_at(snap.instances, kCursorCell).bg == st::kDefaultForeground);
+  std::ranges::fill(snap.row_pending, std::uint8_t{0});
+
+  REQUIRE(st::snapshot_take(snap, grid, styles, st::RenderCursor{.row = kCursorRow, .col = 0, .visible = false}).has_value());
+  REQUIRE(st::span_at(snap.row_pending, 0) == 0);
+  REQUIRE(st::span_at(snap.row_pending, kCursorRow) == 1);
+  REQUIRE(st::span_at(snap.row_pending, 2) == 0);
+  REQUIRE(st::span_at(snap.instances, kCursorCell).bg == st::kDefaultBackground);
 }

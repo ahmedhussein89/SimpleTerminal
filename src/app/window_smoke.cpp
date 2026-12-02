@@ -163,7 +163,11 @@ void update_counter(Smoke& smoke, long frame) {
   update_counter(smoke, frame);
   const st::RenderCursor cursor{
       .row = smoke.term.cursor_row, .col = smoke.term.cursor_col, .visible = smoke.term.modes.cursor_visible};
-  if(auto done = st::renderer_draw(smoke.renderer, st::terminal_grid(smoke.term), smoke.term.styles, cursor); !done) {
+  if(auto done = st::renderer_snapshot(smoke.renderer, st::terminal_grid(smoke.term), smoke.term.styles, cursor); !done) {
+    ST_LOG_ERROR("renderer_snapshot: {}", done.error().message());
+    return false;
+  }
+  if(auto done = st::renderer_draw(smoke.renderer); !done) {
     ST_LOG_ERROR("renderer_draw: {}", done.error().message());
     return false;
   }

@@ -179,10 +179,13 @@ glyph atlas task lands (Phase 5).
       Files: `src/platform/gpu.hpp`, `src/platform/linux/gl_egl.cpp`. Done
       when: the main thread releases the context and the render thread makes
       it current.
-- [ ] Split `renderer_draw` into snapshot-under-lock and upload-without-lock;
+- [x] Split `renderer_draw` into snapshot-under-lock and upload-without-lock;
       decide who clears dirty flags (see the TODO in `gl_renderer.hpp:80`).
       Files: `src/renderer/`. Done when: the lock is held only for the copy and
-      no torn rows are possible.
+      no torn rows are possible. Done: `renderer_snapshot(renderer, grid, styles,
+      cursor)` copies dirty rows and clears the dirty flags (caller holds the lock);
+      `renderer_draw(renderer)` uses only the snapshot. The app still calls them back
+      to back without a mutex until the IO-thread task.
 - [ ] Decide who writes terminal replies (`App.outbound` shared buffer) and who
       calls `terminal_resize` (it rewinds the arena) under threading. Files:
       `src/app/`, `docs/Architecture.md`. Done when: the decision is written

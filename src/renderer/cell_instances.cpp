@@ -122,4 +122,66 @@ void fill_row_instances(std::span<CellInstance> out,
   }
 }
 
+std::expected<void, std::error_code> snapshot_init(RenderSnapshot& snap, Arena& arena, std::uint32_t max_cells) {
+  if(max_cells == 0) {
+    return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+  }
+  const std::size_t mark = arena_mark(arena);
+  const auto instances = arena_alloc_array<CellInstance>(arena, max_cells);
+  const auto pending = arena_alloc_array<std::uint8_t>(arena, max_cells);    // rows <= cells
+  if(!instances || !pending) {
+    arena_reset_to(arena, mark);
+    return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
+  }
+  snap = RenderSnapshot{};
+  snap.instances = *instances;
+  snap.row_pending = *pending;
+  return {};
+}
+
+std::expected<void, std::error_code> snapshot_resize(RenderSnapshot& snap, std::uint32_t rows, std::uint32_t cols) {
+  if(rows == 0 || cols == 0) {
+    return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+  }
+  if(static_cast<std::size_t>(rows) * cols > snap.instances.size()) {
+    return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
+  }
+  snap.rows = rows;
+  snap.cols = cols;
+  snap.upload_all = true;
+  std::ranges::fill(snap.row_pending, std::uint8_t{0});
+  return {};
+}
+
+std::expected<void, std::error_code> snapshot_take(RenderSnapshot& snap,
+                                                   Grid& grid,
+                                                   const StyleTable& styles,
+                                                   const RenderCursor& cursor) {
+  if(snap.rows == 0 || grid.rows != snap.rows || grid.cols != snap.cols) {
+    return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+  }
+  const bool cursor_now = cursor.visible && cursor.row < snap.rows && cursor.col < snap.cols;
+  const bool cursor_changed = cursor_now != snap.cursor_drawn ||
+      (cursor_now && (cursor.row != snap.cursor_row || cursor.col != snap.cursor_col));
+
+  for(std::uint32_t row = 0; row < snap.rows; ++row) {
+    const bool is_new_cursor_row = cursor_now && row == cursor.row;
+    const bool is_old_cursor_row = snap.cursor_drawn && row == snap.cursor_row;
+    const bool rebuild = snap.upload_all || grid_row_dirty(grid, row) ||
+        (cursor_changed && (is_new_cursor_row || is_old_cursor_row));
+    if(rebuild) {
+      const std::size_t begin = static_cast<std::size_t>(row) * snap.cols;
+      fill_row_instances(
+          snap.instances.subspan(begin, snap.cols), grid_row(grid, row), styles, is_new_cursor_row ? cursor.col : kNoCursorColumn);
+      span_at(snap.row_pending, row) = 1;
+    }
+  }
+  grid_clear_dirty(grid);
+  snap.upload_all = false;
+  snap.cursor_drawn = cursor_now;
+  snap.cursor_row = cursor.row;
+  snap.cursor_col = cursor.col;
+  return {};
+}
+
 }    // namespace st
