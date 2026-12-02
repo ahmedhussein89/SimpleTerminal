@@ -34,6 +34,7 @@
 # Skipped on purpose: top (pids, times and memory differ on every run) and
 # anything that prints dates, user names or versions.
 set -euo pipefail
+umask 022   # fixture file modes must not depend on the caller's umask
 cd "$(dirname "$0")/.."
 
 ST="${ST_HEADLESS:-build/linux-clang-debug/src/app/st_headless}"
