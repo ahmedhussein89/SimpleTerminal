@@ -22,6 +22,8 @@ if(NOT WIN32)
   target_sources(st_platform_tests PRIVATE pty_test.cpp)
   # Opens a real X window; skips itself when there is no X server.
   target_sources(st_platform_tests PRIVATE window_test.cpp)
+  # Opens a real X window and EGL context; skips itself when there is no X server.
+  target_sources(st_platform_tests PRIVATE gpu_test.cpp)
   # FreeType + fontconfig; skips itself when the machine has no font.
   target_sources(st_platform_tests PRIVATE font_test.cpp)
 endif()

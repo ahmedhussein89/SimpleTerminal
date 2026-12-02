@@ -36,6 +36,9 @@ struct GpuContext {
 // Makes the context current on the calling thread.
 [[nodiscard]] std::expected<void, std::error_code> gpu_make_current(GpuContext& gpu);
 
+// Detaches the context from the calling thread so another thread can gpu_make_current it.
+[[nodiscard]] std::expected<void, std::error_code> gpu_release_current(GpuContext& gpu);
+
 // Swap interval 1 when `enabled`, else 0 (the driver may ignore it).
 [[nodiscard]] std::expected<void, std::error_code> gpu_set_vsync(GpuContext& gpu, bool enabled);
 

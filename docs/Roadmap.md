@@ -175,7 +175,7 @@ glyph atlas task lands (Phase 5).
       (`pty_wake`, `window_wake`, eventfds; tests in `pty_test.cpp`, `window_test.cpp`).
       Phase 4 must provide the same two functions on Windows (`window_wake` e.g. via
       `PostMessage`/event object; `pty_wake` e.g. `CancelIoEx` on the ConPTY read).
-- [ ] `gpu_release_current`. Goal: the render thread can own the GL context.
+- [x] `gpu_release_current`. Goal: the render thread can own the GL context.
       Files: `src/platform/gpu.hpp`, `src/platform/linux/gl_egl.cpp`. Done
       when: the main thread releases the context and the render thread makes
       it current.

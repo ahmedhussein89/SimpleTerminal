@@ -188,6 +188,16 @@ std::expected<void, std::error_code> gpu_make_current(GpuContext& gpu) {
   return {};
 }
 
+std::expected<void, std::error_code> gpu_release_current(GpuContext& gpu) {
+  if(gpu.handles.at(kContextIndex) == kGpuInvalidHandle) {
+    return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+  }
+  if(eglMakeCurrent(display_of(gpu), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) == EGL_FALSE) {
+    return fail("eglMakeCurrent(release)", std::errc::io_error);
+  }
+  return {};
+}
+
 std::expected<void, std::error_code> gpu_set_vsync(GpuContext& gpu, bool enabled) {
   if(gpu.handles.at(kContextIndex) == kGpuInvalidHandle) {
     return std::unexpected(std::make_error_code(std::errc::invalid_argument));

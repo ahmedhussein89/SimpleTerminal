@@ -394,6 +394,7 @@ struct GpuContext { std::array<std::uintptr_t, 4> handles; };
 // Debug builds (no NDEBUG) ask for a debug context and log every GL debug message.
 std::expected<void, std::error_code> gpu_create(GpuContext& out, const Window& win);
 std::expected<void, std::error_code> gpu_make_current(GpuContext& g);
+std::expected<void, std::error_code> gpu_release_current(GpuContext& g);  // detach from this thread
 std::expected<void, std::error_code> gpu_set_vsync(GpuContext& g, bool enabled);
 std::expected<void, std::error_code> gpu_present(GpuContext& g);  // full swap; damage rects later
 void* gpu_proc_address(const char* name) noexcept;                // GL function loader
