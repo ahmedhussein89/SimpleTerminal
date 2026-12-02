@@ -19,23 +19,23 @@ Rules for this roadmap:
 **Goal:** A clean, strict build and test setup on Linux and Windows.
 
 - [x] CMake project with C++23 and no modules.
-- [ ] CMake presets: `linux-clang-debug`, `linux-clang-release`,
+- [x] CMake presets: `linux-clang-debug`, `linux-clang-release`,
       `windows-clang-cl-debug`, `windows-clang-cl-release`.
-- [ ] Warnings as errors on both compilers (`-Wall -Wextra -Werror`, `/W4 /WX`).
+- [x] Warnings as errors on both compilers (`-Wall -Wextra -Werror`, `/W4 /WX`).
 - [x] Linux sanitizer preset with ASan and UBSan.
 - [x] Add Catch2 for `tests/` and `bench/` only (never linked into the app);
       wire the tests into CTest.
-- [x] Vendor {fmt} into `third_party/` (or fetch it in CMake).
-- [x] Empty `src/core/`, `src/platform/{linux,win32}/`, `src/renderer/`,
-      `src/app/`, `tests/` and `bench/` folders with one placeholder target
-      each.
-- [ ] `.clang-format` file and a CI check that fails on bad formatting.
-- [ ] CI check (grep or clang-tidy) that fails on banned identifiers in
+- [x] {fmt} and Catch2 are fetched by CMake (`cmake/Dependencies.cmake`, pinned
+      tags), not vendored.
+- [x] `src/core/`, `src/platform/{linux,win32}/`, `src/renderer/`,
+      `src/app/`, `tests/` and `bench/` folders, each with a target.
+- [x] `.clang-format` file and a CI check that fails on bad formatting.
+- [x] CI check (grep or clang-tidy) that fails on banned identifiers in
       `src/`: `new `, `malloc`, `std::vector`, `std::string` (not
       `std::string_view`), `std::thread`, `std::jthread`, `virtual`, `class `
       (not `enum class`), `fmt::format(`.
-- [ ] CI for Linux (clang) and Windows (clang-cl): build, test, format check,
-      banned-identifier check.
+- [x] CI for Linux (clang) and Windows (clang-cl): build, test, format check,
+      banned-identifier check. (The format check runs on the Linux job only.)
 
 **Done when:**
 
@@ -81,9 +81,11 @@ Rules for this roadmap:
       features and not parser bugs: DECCOLM (`CSI ? 3 h/l`, the 132-column screens), charset
       designation and SO/SI (test 3, and the line-drawing rows in test 2 screen 14; done in the
       Phase 2 charset task), DECDWL/DECDHL
-      (test 4), secondary and tertiary DA and DECREQTPARM (test 6). Keyboard and VT52 not run.)
-- [x] Parser fuzz target (libFuzzer) with ASan/UBSan. (`fuzz/`, `scripts/run-fuzz.sh`;
-      the CI `fuzz` job is unverified until it runs on GitHub.)
+      (test 4), secondary and tertiary DA and DECREQTPARM (test 6). Keyboard and VT52 not run.
+      vttest was run by hand through a pty driver; it is not reproducible and not checked in
+      CI yet.)
+- [ ] Add a reproducible vttest check (script or results file).
+- [x] Parser fuzz target (libFuzzer) with ASan/UBSan. (`fuzz/`, `scripts/run-fuzz.sh`; the CI `fuzz` job passes.)
 
 **Done when:**
 
@@ -91,7 +93,7 @@ Rules for this roadmap:
 - The headless tool runs `bash -c "ls --color"` and prints the right grid.
 - All recorded byte-stream golden tests pass.
 - vttest screens 1–2 (cursor movement and screen features) match the
-  expected output.
+  expected output. (Done by hand only; see the reproducible vttest task.)
 - The fuzzer runs in CI for a fixed time with no crashes or sanitizer reports.
 
 **Main risks:**
@@ -144,10 +146,17 @@ Rules for this roadmap:
 - Each frame is one draw call (checked with a GL debug tool such as RenderDoc).
 - No GL errors with the debug context on.
 
+Not yet checked in CI or the results file: the RenderDoc one-draw-call check is
+still open, EGL was only run under WSLg, and `ls`/`top`/`vim`/Ctrl+C were never
+run by hand. Non-ASCII code points render as `?` in the app (`glyph_slot` in
+`src/renderer/cell_instances.cpp`), so charset support is core-only until a
+glyph atlas task lands (Phase 5).
+
 **Main risks:**
 
 - GLX vs EGL choice on different drivers. Support one first, keep the other
-  behind the same `GpuContext` interface.
+  behind the same `GpuContext` interface. EGL on xcb is unverified on
+  bare-metal NVIDIA.
 - Keyboard mapping on X11 is messy. Start with xkbcommon for keysyms.
 
 ---
@@ -156,13 +165,40 @@ Rules for this roadmap:
 
 **Goal:** Make it fast by design, and measure it against other terminals.
 
-- [ ] Native thread wrapper (`src/platform/thread.hpp`): `pthread_create`
-      on Linux. No `std::thread` / `std::jthread`.
-- [ ] IO thread: reads the PTY and parses as fast as data arrives.
+- [ ] Native thread wrapper. Goal: no `std::thread`. Files:
+      `src/platform/thread.hpp`, `src/platform/linux/thread_linux.cpp`
+      (`pthread_create`), `src/platform/win32/thread_win32.cpp` (stub until
+      Phase 4). Done when: a unit test starts and joins a thread.
+- [ ] Wake and shutdown handles. Goal: threads can be woken and stopped. Files:
+      pty wake/shutdown fd, `window_wake` (Architecture.md:338, 607). Done
+      when: a blocked IO or render thread exits promptly on request.
+- [ ] `gpu_release_current`. Goal: the render thread can own the GL context.
+      Files: `src/platform/gpu.hpp`, `src/platform/linux/gl_egl.cpp`. Done
+      when: the main thread releases the context and the render thread makes
+      it current.
+- [ ] Split `renderer_draw` into snapshot-under-lock and upload-without-lock;
+      decide who clears dirty flags (see the TODO in `gl_renderer.hpp:80`).
+      Files: `src/renderer/`. Done when: the lock is held only for the copy and
+      no torn rows are possible.
+- [ ] Decide who writes terminal replies (`App.outbound` shared buffer) and who
+      calls `terminal_resize` (it rewinds the arena) under threading. Files:
+      `src/app/`, `docs/Architecture.md`. Done when: the decision is written
+      down and implemented.
+- [ ] IO thread: reads the PTY and parses as fast as data arrives. Remove the
+      temporary `poll()` from `src/app/main.cpp`.
 - [ ] Render thread: draws on vsync, only from dirty rows.
 - [ ] Frame coalescing: many updates between two vsyncs make one frame.
-- [ ] Damage tracking in the renderer: upload only changed rows.
+- [ ] Damage tracking in the renderer: dirty-row upload is done
+      (`renderer_draw`, `glBufferSubData`); only `gpu_present` damage
+      rectangles remain.
 - [ ] Safe handoff between IO and render threads (no torn rows).
+- [ ] `linux-clang-tsan` preset and a CI job. Files: `CMakePresets.json`,
+      CI workflow. Done when: the tests run under TSan in CI.
+- [ ] Scrollback-length and arena-size CLI flags so the 100k-line memory
+      benchmark can run. Files: `src/app/`. Done when: the flags work. (The
+      Phase 5 config file comes later.)
+- [ ] Create `bench/results.md` and record the existing Catch2 parser
+      benchmarks. Done when: numbers, versions, and hardware are in the file.
 - [ ] Benchmark setup:
   - [ ] [vtebench](https://github.com/jwilm/vtebench). Its README says it is
         not a full comparison of terminals. Treat it as one signal only.
@@ -174,6 +210,8 @@ Rules for this roadmap:
       same machine.
 - [ ] Record all numbers, versions, and hardware in `bench/results.md`.
 - [ ] Set performance targets from these baseline numbers.
+
+The benchmark tasks below need bare-metal Linux.
 
 **Measurement rule:** measure on bare-metal Linux only. The developer uses
 WSL2, and WSLg is RDP-based, so latency numbers there are meaningless.
@@ -207,9 +245,13 @@ WSL2, and WSLg is RDP-based, so latency numbers there are meaningless.
 - [ ] Windows arena reservation with `VirtualAlloc`, and the logger with
       `WriteFile`.
 - [ ] Bundle `conpty.dll` and `OpenConsole.exe` with the app.
-- [ ] Win32 window, input, and clipboard.
+- [ ] Win32 window, input, and clipboard (copy and paste).
 - [ ] `GpuContext` with WGL (OpenGL 3.3 core).
 - [ ] `FontRasterizer` with DirectWrite.
+- [ ] Renderer builds on Windows: bundle a GL header or add a `gl_loader`.
+- [ ] Split headless replay from the Linux-only pty code so the golden tests
+      build on Windows.
+- [ ] Win32 event waiting (`window_event_fd` / `pty_event_fd` are Linux-only).
 - [ ] Run the Phase 1 golden tests and the Phase 3 benchmarks on Windows.
 - [ ] Build and test natively on Windows, not cross-compiled.
 
@@ -239,12 +281,16 @@ but never shipped publicly.
 
 - [ ] Scrollback UI: mouse wheel and keyboard scrolling.
 - [ ] Mouse selection (char, word, line).
-- [ ] Clipboard copy and paste (X11 and Win32).
+- [ ] Clipboard copy and paste (X11 only; Win32 is in Phase 4).
 - [ ] Resize with reflow of wrapped lines.
+- [ ] Dynamic glyph atlas and non-ASCII glyphs (Latin-1, box drawing, DEC
+      graphics). Comes before wide characters.
 - [ ] Wide characters: wcwidth / East Asian Width.
-- [ ] 256-color and truecolor.
+- [ ] 256-color and truecolor. (Implemented in core and renderer; truecolor
+      gradient check not yet run.)
 - [ ] Bracketed paste.
-- [ ] Alternate screen.
+- [x] Alternate screen (modes 47/1047/1049; golden tests exist).
+- [ ] Mouse reporting (DECSET 1000/1002/1006) and focus events.
 - [ ] Cursor styles (block, bar, underline, blink).
 - [ ] Basic config file (font, size, colors, scrollback length).
 
