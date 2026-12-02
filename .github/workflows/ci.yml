@@ -36,6 +36,11 @@ jobs:
           cmake --preset linux-clang-asan -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
           cmake --build --preset linux-clang-asan
           ctest --preset linux-clang-asan
+      - name: TSan build and test
+        run: |
+          cmake --preset linux-clang-tsan -DCMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          cmake --build --preset linux-clang-tsan
+          ctest --preset linux-clang-tsan
 
   clang-tidy:
     runs-on: ubuntu-24.04

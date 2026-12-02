@@ -41,6 +41,14 @@
       }
     },
     {
+      "name": "linux-clang-tsan",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      }
+    },
+    {
       "name": "linux-clang-fuzz",
       "inherits": "linux-base",
       "cacheVariables": {
@@ -72,6 +80,7 @@
     { "name": "linux-clang-debug", "configurePreset": "linux-clang-debug" },
     { "name": "linux-clang-release", "configurePreset": "linux-clang-release" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" },
+    { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" },
     { "name": "linux-clang-tidy", "configurePreset": "linux-clang-tidy" },
     { "name": "windows-clang-cl-debug", "configurePreset": "windows-clang-cl-debug" },
@@ -92,6 +101,12 @@
       "name": "linux-clang-asan",
       "configurePreset": "linux-clang-asan",
       "environment": { "LSAN_OPTIONS": "suppressions=${sourceDir}/tests/lsan.supp:print_suppressions=0" },
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "configurePreset": "linux-clang-tsan",
+      "environment": { "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/tsan.supp:halt_on_error=1" },
       "output": { "outputOnFailure": true }
     },
     {

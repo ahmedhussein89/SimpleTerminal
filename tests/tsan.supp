@@ -1,0 +1,7 @@
+# ThreadSanitizer suppressions for the linux-clang-tsan test preset (see CMakePresets.json).
+# tests/gpu_test.cpp hands an EGL context between threads; the closed-source NVIDIA EGL driver
+# takes its internal mutexes in inconsistent order and TSan reports a lock-order inversion
+# entirely inside the driver. Only deadlock reports involving these libraries are hidden.
+deadlock:libEGL_nvidia.so
+deadlock:libnvidia-eglcore.so
+deadlock:libnvidia-glsi.so

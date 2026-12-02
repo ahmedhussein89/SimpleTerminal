@@ -202,7 +202,7 @@ glyph atlas task lands (Phase 5).
       (`renderer_draw`, `glBufferSubData`); only `gpu_present` damage
       rectangles remain.
 - [ ] Safe handoff between IO and render threads (no torn rows).
-- [ ] `linux-clang-tsan` preset and a CI job. Files: `CMakePresets.json`,
+- [x] `linux-clang-tsan` preset and a CI job. Files: `CMakePresets.json`,
       CI workflow. Done when: the tests run under TSan in CI.
 - [ ] Scrollback-length and arena-size CLI flags so the 100k-line memory
       benchmark can run. Files: `src/app/`. Done when: the flags work. (The
