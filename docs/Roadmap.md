@@ -186,12 +186,16 @@ glyph atlas task lands (Phase 5).
       cursor)` copies dirty rows and clears the dirty flags (caller holds the lock);
       `renderer_draw(renderer)` uses only the snapshot. The app still calls them back
       to back without a mutex until the IO-thread task.
-- [ ] Decide who writes terminal replies (`App.outbound` shared buffer) and who
+- [x] Decide who writes terminal replies (`App.outbound` shared buffer) and who
       calls `terminal_resize` (it rewinds the arena) under threading. Files:
       `src/app/`, `docs/Architecture.md`. Done when: the decision is written
-      down and implemented.
+      down and implemented. Done: the decision is documented (Architecture.md 4.1) and the
+      buffer split is implemented (`App.keys`, `App.replies`, `flush_all`); the grid lock
+      and pty write mutex are implemented by the IO-thread task.
 - [ ] IO thread: reads the PTY and parses as fast as data arrives. Remove the
-      temporary `poll()` from `src/app/main.cpp`.
+      temporary `poll()` from `src/app/main.cpp`. Also adds the grid lock and the
+      pty write mutex (Architecture.md 4.1), takes the grid lock around the
+      `modes.app_cursor_keys` read in `handle_key`, and holds it for feed plus reply copy.
 - [ ] Render thread: draws on vsync, only from dirty rows.
 - [ ] Frame coalescing: many updates between two vsyncs make one frame.
 - [ ] Damage tracking in the renderer: dirty-row upload is done

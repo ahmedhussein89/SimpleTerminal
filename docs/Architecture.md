@@ -232,10 +232,11 @@ present one frame if anything changed (then start the turn again), else `poll()`
 connection and the pty (no timeout; 5 ms while keys or replies wait for a full pty; only
 EINTR is retried), and read the pty (at most 16 reads of 64 KiB per wake, so a flood does not
 starve keys and frames), feed the parser and queue
-terminal replies for the child. A burst
+terminal replies for the child (key bytes and replies each have their own `Outbound`
+buffer, see 4.1). A burst
 of Resize events is applied once: cells = window pixels / cell size (at least 1, at most the
 limits above), `terminal_resize`, `pty_resize`, `renderer_resize`. Keys go through
-`key_encode` into a small outbound buffer that is flushed to the pty. The loop ends on Close
+`key_encode` into the key buffer that is flushed to the pty. The loop ends on Close
 (the child is killed by `pty_close`) or on end of file from the pty (the app returns the
 child's exit code). No scrollback yet (0 lines; the UI is Phase 5). The app uses `poll()`
 itself because it is Linux-only for now; the Phase 3 threads replace this wait.
@@ -622,6 +623,47 @@ How it works:
 On Linux the IO thread waits with `epoll` on the pty and a wake-up eventfd
 (`pty_wait_readable` returns false after `pty_wake`; shutdown = set an atomic flag, `pty_wake`, join). On Windows it does a blocking `ReadFile` on the ConPTY
 output pipe.
+
+### 4.1 Who holds the lock, who writes the pty, who resizes
+
+Decided for Phase 3. The app is still single-threaded; the code already follows these
+rules and the IO and render threads must keep them.
+
+- **Grid lock.** One `std::mutex`, created and owned by the app (not by `core/` or the
+  renderer). It protects the `Terminal`, `Grid`, `StyleTable` and scrollback. The IO
+  thread holds it while it feeds bytes to the parser; the render thread holds it only
+  inside `renderer_snapshot`. `renderer_draw`, GL calls and `gpu_present` never run under
+  it. Lock order: no other lock is taken while the grid lock is held (the pty write lock
+  included), so there is nothing to deadlock on.
+- **Replies.** Core appends replies (DA, DSR, DECXCPR) to its fixed reply buffer while the
+  grid lock is held. `terminal_take_reply` returns a span into that lock-protected state,
+  so the IO thread feeds, takes **and copies** it into its own app-owned `Outbound` buffer
+  (`App.replies`) in the same lock hold. Only after releasing the lock does it write that
+  buffer to the pty. Key bytes never share a buffer with replies: the main thread encodes
+  keys into `App.keys` and writes them itself. Reading `modes.app_cursor_keys` for
+  `key_encode` takes the grid lock for that one read.
+- **Pty writes.** Both the IO and the main thread call `pty_write`. A small pty write
+  mutex (taken after the grid lock is released, never while holding it) is held around each
+  write. A reply and a key sequence never interleave: a whole sequence that the pty takes in
+  one `pty_write` is atomic under the mutex. If the pty is full (`EAGAIN`) and a write is
+  partial, the buffer is marked `partial` and its rest must be written before the other
+  buffer writes anything (`flush_all` in `main.cpp`; with two threads the `partial` owner
+  state lives under the pty write mutex). The guarantee therefore holds per complete
+  sequence. A buffer holding several queued sequences is treated as one unit, which is
+  conservative.
+- **Resize.** `terminal_resize` (rewinds the arena, reallocates grids; scrollback is lost
+  today) and `pty_resize` are called by the main thread, which handles the window resize
+  event, with the grid lock held, so never during a parse or a snapshot. The main thread
+  also publishes the new pixel size (under the grid lock, or an atomic), because
+  `renderer_resize` takes pixel width and height as well as rows and columns, and a
+  pixel-only change leaves rows and columns equal. The render thread owns the GL context
+  and calls `renderer_resize` itself; the main thread never makes GL calls. The size check
+  and `renderer_snapshot` happen in the **same lock hold**: the render thread compares the
+  published pixel size and rows/cols with the renderer's; if they differ (a mismatch;
+  `renderer_snapshot` also returns `invalid_argument` on a cell-size mismatch) it drops
+  the lock, calls `renderer_resize` (GL, outside the lock), takes the lock again and retries
+  the check and snapshot. A mismatch is the retry signal, so `terminal_resize` can never slip
+  in between the check and the snapshot.
 
 ---
 

@@ -37,11 +37,19 @@ constexpr std::size_t kArenaBytes = std::size_t{32} << 20U;    // style table ab
 constexpr std::size_t kReadBytes = std::size_t{64} << 10U;     // one pty read
 constexpr int kReadsPerWake = 16;                              // then draw, so keys and frames are not starved
 constexpr std::size_t kMaxEvents = 16;
-constexpr std::size_t kOutboundBytes = 4096;    // keys and replies waiting for a full pty
+constexpr std::size_t kOutboundBytes = 4096;    // keys (or replies) waiting for a full pty
 constexpr int kRetryWriteMs = 5;
 constexpr int kReapMs = 1000;    // time to reap a child that closed the pty
 constexpr std::size_t kMaxChildArgs = 31;
 constexpr int kUsageStatus = 2;
+
+// Bytes waiting for the pty. Keys and terminal replies each have their own, so that two
+// threads never share one (Architecture.md 4.1).
+struct Outbound {
+  std::array<std::byte, kOutboundBytes> bytes{};
+  std::size_t len = 0;
+  bool partial = false;    // the pty took only part of the queued bytes: the rest must go first
+};
 
 struct App {
   st::Arena arena;
@@ -53,8 +61,8 @@ struct App {
   st::Renderer renderer;
   st::Pty pty;
   std::span<std::byte> read_buf;
-  std::array<std::byte, kOutboundBytes> outbound{};
-  std::size_t outbound_len = 0;
+  Outbound keys;       // main thread: key sequences from handle_key
+  Outbound replies;    // IO thread: terminal replies (DA, DSR) taken after each feed
   bool needs_draw = true;
   bool running = true;
   bool child_closed = false;    // end of file on the pty
@@ -67,33 +75,46 @@ struct App {
 }
 
 // Queues bytes for the child. A key or reply that does not fit is dropped.
-void queue_outbound(App& app, std::span<const std::byte> bytes) {
-  if(bytes.size() > app.outbound.size() - app.outbound_len) {
+void queue_outbound(Outbound& out, std::span<const std::byte> bytes) {
+  if(bytes.size() > out.bytes.size() - out.len) {
     ST_LOG_WARN("output to the child is full, dropping {} bytes", bytes.size());
     return;
   }
-  std::ranges::copy(bytes, std::span(app.outbound).subspan(app.outbound_len).begin());
-  app.outbound_len += bytes.size();
+  std::ranges::copy(bytes, std::span(out.bytes).subspan(out.len).begin());
+  out.len += bytes.size();
 }
 
 // Writes what the pty takes now; the rest stays queued. Any error but "full" means the
 // child is gone: the end of file ends the loop, so the bytes are dropped.
-void flush_outbound(App& app) {
+// Under the pty write mutex once there are two writer threads (Architecture.md 4.1).
+void flush_outbound(st::Pty& pty, Outbound& out) {
   std::size_t done = 0;
-  while(done < app.outbound_len) {
-    const auto written = st::pty_write(app.pty, std::span<const std::byte>(app.outbound).subspan(done, app.outbound_len - done));
+  while(done < out.len) {
+    const auto written = st::pty_write(pty, std::span<const std::byte>(out.bytes).subspan(done, out.len - done));
     if(!written) {
       if(written.error() != std::errc::resource_unavailable_try_again) {
-        done = app.outbound_len;
+        done = out.len;
       }
       break;
     }
     done += *written;
   }
   if(done != 0) {    // move the unsent rest to the front (it starts after the front: no overlap problem)
-    std::ranges::copy(std::span(app.outbound).subspan(done, app.outbound_len - done), app.outbound.begin());
+    std::ranges::copy(std::span(out.bytes).subspan(done, out.len - done), out.bytes.begin());
   }
-  app.outbound_len -= done;
+  out.len -= done;
+  out.partial = out.len != 0 && (done != 0 || out.partial);
+}
+
+// Writes keys and replies without mixing them: a buffer whose sequence is only partly written
+// finishes before the other one starts. A reply never lands in the middle of a key sequence.
+void flush_all(App& app) {
+  Outbound& first = app.replies.partial ? app.replies : app.keys;
+  Outbound& second = app.replies.partial ? app.keys : app.replies;
+  flush_outbound(app.pty, first);
+  if(first.len == 0) {
+    flush_outbound(app.pty, second);
+  }
 }
 
 void handle_key(App& app, const st::Event& event) {
@@ -104,11 +125,13 @@ void handle_key(App& app, const st::Event& event) {
                          .text = std::string_view(event.text.data(), event.text_len)};
   std::array<char, st::kKeyBytesMax> bytes{};
   const std::size_t len = st::key_encode(key, app.term.modes.app_cursor_keys, bytes);
-  queue_outbound(app, std::as_bytes(std::span(bytes).first(len)));
+  queue_outbound(app.keys, std::as_bytes(std::span(bytes).first(len)));
 }
 
 // The window has a new size: re-create the screen to fit it and tell the renderer and the child.
-// Returns false on a fatal error.
+// Main thread only, with the grid lock held once there is an IO thread: terminal_resize rewinds
+// the arena and must not overlap a parse or a snapshot. The render thread will call
+// renderer_resize itself (it owns the GL context). Returns false on a fatal error.
 [[nodiscard]] bool apply_resize(App& app) {
   const st::FontMetrics& cell = app.font.metrics;
   const std::uint32_t rows = cells_that_fit(app.win.height, cell.cell_height, kMaxRows);
@@ -179,8 +202,10 @@ void handle_key(App& app, const st::Event& event) {
       app.child_closed = true;
       return true;
     }
+    // Grid lock held for the feed and for copying the reply out of the terminal (the span points
+    // into lock-protected state); only the pty write, in flush_all, happens after the release.
     st::terminal_feed(app.term, app.parser, std::span<const std::byte>(app.read_buf).first(*count));
-    queue_outbound(app, std::as_bytes(st::terminal_take_reply(app.term)));
+    queue_outbound(app.replies, std::as_bytes(st::terminal_take_reply(app.term)));
     app.needs_draw = true;
   }
   return true;
@@ -266,7 +291,7 @@ void handle_key(App& app, const st::Event& event) {
 // Runs until the window is closed or the child ends. Returns false on a fatal error.
 [[nodiscard]] bool run(App& app) {
   while(app.running) {
-    flush_outbound(app);
+    flush_all(app);
     // Drain window events before sleeping: xcb may already hold some that it read while
     // drawing (the swap), and poll() on the socket would not wake for them.
     if(!handle_window(app)) {
@@ -282,7 +307,7 @@ void handle_key(App& app, const st::Event& event) {
     fds.at(0) = {.fd = st::window_event_fd(app.win), .events = POLLIN, .revents = 0};
     fds.at(1) = {.fd = st::pty_event_fd(app.pty), .events = POLLIN, .revents = 0};
     // Wake up again soon to retry when the pty did not take everything.
-    const int timeout_ms = app.outbound_len != 0 ? kRetryWriteMs : -1;
+    const int timeout_ms = (app.keys.len != 0 || app.replies.len != 0) ? kRetryWriteMs : -1;
     if(poll(fds.data(), fds.size(), timeout_ms) < 0) {
       if(errno == EINTR) {
         continue;
