@@ -414,12 +414,12 @@ use them. A small wrapper calls the native API instead.
 // src/platform/thread.hpp
 struct Thread {
   std::uintptr_t handle = 0;  // pthread_t / HANDLE
-  void (*fn)(void*) = nullptr;  // kept here so no heap start record is needed
-  void* arg = nullptr;
+  void (*entry_fn)(void*) = nullptr;  // kept here so no heap start record is needed
+  void* entry_arg = nullptr;
 };
 
-std::expected<void, std::error_code> thread_start(Thread& out, void (*fn)(void*), void* arg);
-std::expected<void, std::error_code> thread_join(Thread& t);
+std::expected<void, std::error_code> thread_start(Thread& out, void (*entry_fn)(void*), void* entry_arg);
+std::expected<void, std::error_code> thread_join(Thread& thread);
 // thread_linux.cpp (pthread_create) / thread_win32.cpp (CreateThread)
 ```
 

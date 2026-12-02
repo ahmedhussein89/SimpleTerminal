@@ -6,16 +6,18 @@
 
 namespace {
 
+constexpr int kMarker = 42;
+
 void set_flag(void* arg) {
-  static_cast<std::atomic<int>*>(arg)->store(42);
+  static_cast<std::atomic<int>*>(arg)->store(kMarker);
 }
 
 }    // namespace
 
 TEST_CASE("thread_start runs the function and thread_join waits for it", "[thread]") {
   std::atomic<int> flag{0};
-  st::Thread t;
-  REQUIRE(st::thread_start(t, set_flag, &flag).has_value());
-  REQUIRE(st::thread_join(t).has_value());
-  REQUIRE(flag.load() == 42);
+  st::Thread thread;
+  REQUIRE(st::thread_start(thread, set_flag, &flag).has_value());
+  REQUIRE(st::thread_join(thread).has_value());
+  REQUIRE(flag.load() == kMarker);
 }
