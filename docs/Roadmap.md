@@ -184,15 +184,15 @@ glyph atlas task lands (Phase 5).
       Files: `src/renderer/`. Done when: the lock is held only for the copy and
       no torn rows are possible. Done: `renderer_snapshot(renderer, grid, styles,
       cursor)` copies dirty rows and clears the dirty flags (caller holds the lock);
-      `renderer_draw(renderer)` uses only the snapshot. The app still calls them back
-      to back without a mutex until the IO-thread task.
+      `renderer_draw(renderer)` uses only the snapshot. The app calls them back
+      to back on the main thread, `renderer_snapshot` under the grid lock.
 - [x] Decide who writes terminal replies (`App.outbound` shared buffer) and who
       calls `terminal_resize` (it rewinds the arena) under threading. Files:
       `src/app/`, `docs/Architecture.md`. Done when: the decision is written
       down and implemented. Done: the decision is documented (Architecture.md 4.1) and the
-      buffer split is implemented (`App.keys`, `App.replies`, `flush_all`); the grid lock
+      buffer split is implemented (`App.keys`, `App.replies`, `flush_own`); the grid lock
       and pty write mutex are implemented by the IO-thread task.
-- [ ] IO thread: reads the PTY and parses as fast as data arrives. Remove the
+- [x] IO thread: reads the PTY and parses as fast as data arrives. Remove the
       temporary `poll()` from `src/app/main.cpp`. Also adds the grid lock and the
       pty write mutex (Architecture.md 4.1), takes the grid lock around the
       `modes.app_cursor_keys` read in `handle_key`, and holds it for feed plus reply copy.

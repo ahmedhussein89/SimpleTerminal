@@ -1,18 +1,19 @@
-// simpleTerminal for Linux: a window with the shell in it. One thread: poll() waits for the
-// X connection and the pty, then the loop handles window events (keys, resize, close),
-// reads and parses the pty output, and draws one frame if anything changed.
+// simpleTerminal for Linux: a window with the shell in it. Two threads (Architecture.md 4, 4.1).
+// The IO thread waits for the pty, reads and parses its output and wakes the main thread. The main
+// thread waits for window events (and that wake), handles keys, resize and close, and draws one
+// frame if anything changed. The render thread comes later.
 //
 // Usage: simpleTerminal [-e command [args...]]    (no arguments: run $SHELL)
 #include <algorithm>
 #include <array>
-#include <cerrno>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <system_error>
-
-#include <poll.h>
 
 #include "core/arena.hpp"
 #include "core/key_encode.hpp"
@@ -22,6 +23,7 @@
 #include "platform/log.hpp"
 #include "platform/memory.hpp"
 #include "platform/pty.hpp"
+#include "platform/thread.hpp"
 #include "platform/window.hpp"
 #include "renderer/gl_renderer.hpp"
 
@@ -60,12 +62,21 @@ struct App {
   st::GpuContext gpu;    // after `win`: destroyed first
   st::Renderer renderer;
   st::Pty pty;
-  std::span<std::byte> read_buf;
-  Outbound keys;       // main thread: key sequences from handle_key
-  Outbound replies;    // IO thread: terminal replies (DA, DSR) taken after each feed
-  bool needs_draw = true;
-  bool running = true;
-  bool child_closed = false;    // end of file on the pty
+  std::span<std::byte> read_buf;    // IO thread only
+  Outbound keys;                    // main thread: key sequences from handle_key
+  Outbound replies;                 // IO thread: terminal replies (DA, DSR) taken after each feed
+  // Grid lock: term (its Grid, StyleTable, scrollback) and its arena part. Pty write lock: pty_write
+  // and the `partial` flags. The grid lock is never held during a pty write, GL or window call.
+  std::mutex grid_lock;
+  std::mutex pty_write_lock;
+  st::Thread io_thread;
+  std::atomic<bool> stop_io{false};         // main -> IO: leave the loop (after pty_wake)
+  std::atomic<bool> frame_dirty{false};     // IO -> main: output was parsed
+  std::atomic<bool> child_exited{false};    // IO -> main: end of file on the pty
+  std::atomic<bool> io_failed{false};       // IO -> main: fatal error
+  bool needs_draw = true;                   // main thread only
+  bool running = true;                      // main thread only
+  bool child_closed = false;                // main thread only: the child ended the loop
 };
 
 // A grid size that fits `pixels` of window, at least one cell, at most `limit`.
@@ -86,7 +97,7 @@ void queue_outbound(Outbound& out, std::span<const std::byte> bytes) {
 
 // Writes what the pty takes now; the rest stays queued. Any error but "full" means the
 // child is gone: the end of file ends the loop, so the bytes are dropped.
-// Under the pty write mutex once there are two writer threads (Architecture.md 4.1).
+// The caller holds the pty write lock.
 void flush_outbound(st::Pty& pty, Outbound& out) {
   std::size_t done = 0;
   while(done < out.len) {
@@ -106,15 +117,23 @@ void flush_outbound(st::Pty& pty, Outbound& out) {
   out.partial = out.len != 0 && (done != 0 || out.partial);
 }
 
-// Writes keys and replies without mixing them: a buffer whose sequence is only partly written
-// finishes before the other one starts. A reply never lands in the middle of a key sequence.
-void flush_all(App& app) {
-  Outbound& first = app.replies.partial ? app.replies : app.keys;
-  Outbound& second = app.replies.partial ? app.keys : app.replies;
-  flush_outbound(app.pty, first);
-  if(first.len == 0) {
-    flush_outbound(app.pty, second);
+// Writes `mine` (the calling thread's own buffer) without mixing it with `other`: a buffer whose
+// sequence is only partly written finishes before the other one starts, so a reply never lands in
+// the middle of a key sequence. `partial` is only read and written under the pty write lock.
+void flush_own(App& app, Outbound& mine, const Outbound& other) {
+  if(mine.len == 0) {
+    return;
   }
+  const std::scoped_lock lock(app.pty_write_lock);
+  if(!other.partial) {
+    flush_outbound(app.pty, mine);
+  }
+}
+
+// The one grid-lock read of handle_key (DECCKM is written by the IO thread while it parses).
+[[nodiscard]] bool read_app_cursor_keys(App& app) {
+  const std::scoped_lock lock(app.grid_lock);
+  return app.term.modes.app_cursor_keys;
 }
 
 void handle_key(App& app, const st::Event& event) {
@@ -124,19 +143,20 @@ void handle_key(App& app, const st::Event& event) {
                          .alt = (event.mods & st::kKeyModAlt) != 0,
                          .text = std::string_view(event.text.data(), event.text_len)};
   std::array<char, st::kKeyBytesMax> bytes{};
-  const std::size_t len = st::key_encode(key, app.term.modes.app_cursor_keys, bytes);
+  const std::size_t len = st::key_encode(key, read_app_cursor_keys(app), bytes);
   queue_outbound(app.keys, std::as_bytes(std::span(bytes).first(len)));
 }
 
 // The window has a new size: re-create the screen to fit it and tell the renderer and the child.
-// Main thread only, with the grid lock held once there is an IO thread: terminal_resize rewinds
-// the arena and must not overlap a parse or a snapshot. The render thread will call
-// renderer_resize itself (it owns the GL context). Returns false on a fatal error.
+// Main thread only. terminal_resize and pty_resize run with the grid lock held: terminal_resize
+// rewinds the arena and must not overlap a parse or a snapshot. renderer_resize makes GL calls, so
+// it runs after the unlock (the render thread will call it itself). Returns false on a fatal error.
 [[nodiscard]] bool apply_resize(App& app) {
   const st::FontMetrics& cell = app.font.metrics;
   const std::uint32_t rows = cells_that_fit(app.win.height, cell.cell_height, kMaxRows);
   const std::uint32_t cols = cells_that_fit(app.win.width, cell.cell_width, kMaxCols);
-  if(rows != app.term.rows || cols != app.term.cols) {
+  if(rows != app.term.rows || cols != app.term.cols) {    // only this thread writes them: no lock to read
+    const std::scoped_lock lock(app.grid_lock);
     if(auto done = st::terminal_resize(app.term, app.arena, rows, cols); !done) {
       ST_LOG_ERROR("terminal_resize {}x{}: {}", cols, rows, done.error().message());
       return false;
@@ -153,13 +173,15 @@ void handle_key(App& app, const st::Event& event) {
   return true;
 }
 
-// Handles every pending window event. Returns false on a fatal error.
-[[nodiscard]] bool handle_window(App& app) {
+// Waits up to `timeout_ms` (-1: forever) for a window event or a window_wake, then handles every
+// pending event. Returns false on a fatal error.
+[[nodiscard]] bool handle_window(App& app, int timeout_ms) {
   std::array<st::Event, kMaxEvents> events{};
   bool resized = false;
   std::size_t got = events.size();
   while(got == events.size()) {
-    const auto polled = st::window_wait_events(app.win, events, 0);
+    const auto polled = st::window_wait_events(app.win, events, timeout_ms);
+    timeout_ms = 0;    // the rest of a burst must not block
     if(!polled) {
       ST_LOG_ERROR("window_wait_events: {}", polled.error().message());
       return false;
@@ -185,35 +207,85 @@ void handle_key(App& app, const st::Event& event) {
   return !resized || apply_resize(app);
 }
 
-// Reads and parses what the child wrote. The end of the output stops the loop.
-// Returns false on a fatal error.
-[[nodiscard]] bool read_pty(App& app) {
-  for(int reads = 0; reads < kReadsPerWake; ++reads) {
+// IO thread: makes the main thread's window wait return so that it looks at the atomic flags.
+void wake_main(App& app) {
+  if(auto done = st::window_wake(app.win); !done) {
+    ST_LOG_WARN("window_wake: {}", done.error().message());
+  }
+}
+
+// IO thread: parses `count` bytes of `read_buf` and queues the terminal's replies. The grid lock
+// is held for the feed and for copying the reply out of the terminal (the span points into
+// lock-protected state); the pty write happens after the release.
+void io_feed(App& app, std::size_t count) {
+  {
+    const std::scoped_lock lock(app.grid_lock);
+    st::terminal_feed(app.term, app.parser, std::span<const std::byte>(app.read_buf).first(count));
+    queue_outbound(app.replies, std::as_bytes(st::terminal_take_reply(app.term)));
+  }
+  flush_own(app, app.replies, app.keys);
+}
+
+// IO thread: reads and parses what the child wrote, at most kReadsPerWake reads, then wakes the main
+// thread once (frames are coalesced). The end of the output sets child_exited, a read error io_failed.
+void io_read(App& app) {
+  bool fresh = false;
+  for(int reads = 0; reads < kReadsPerWake && !app.stop_io.load(); ++reads) {
     const auto count = st::pty_read(app.pty, app.read_buf);
     if(!count) {
-      if(count.error() == std::errc::resource_unavailable_try_again) {
-        return true;
+      if(count.error() != std::errc::resource_unavailable_try_again) {
+        ST_LOG_ERROR("pty_read: {}", count.error().message());
+        app.io_failed.store(true);
       }
-      ST_LOG_ERROR("pty_read: {}", count.error().message());
-      return false;
+      break;
     }
     if(*count == 0) {
-      app.running = false;
-      app.child_closed = true;
-      return true;
+      app.child_exited.store(true);
+      break;
     }
-    // Grid lock held for the feed and for copying the reply out of the terminal (the span points
-    // into lock-protected state); only the pty write, in flush_all, happens after the release.
-    st::terminal_feed(app.term, app.parser, std::span<const std::byte>(app.read_buf).first(*count));
-    queue_outbound(app.replies, std::as_bytes(st::terminal_take_reply(app.term)));
-    app.needs_draw = true;
+    io_feed(app, *count);
+    fresh = true;
   }
-  return true;
+  if(fresh) {
+    app.frame_dirty.store(true);
+  }
+  if(fresh || app.child_exited.load() || app.io_failed.load()) {
+    wake_main(app);
+  }
+}
+
+// IO thread entry. A wake or a timeout is not an error; the stop flag is checked after every
+// return, because pending data beats a wake (pty.hpp).
+void io_main(void* arg) {
+  App& app = *static_cast<App*>(arg);
+  while(!app.stop_io.load() && !app.child_exited.load() && !app.io_failed.load()) {
+    // Wake up again soon to retry when the pty did not take every reply.
+    const auto ready = st::pty_wait_readable(app.pty, app.replies.len != 0 ? kRetryWriteMs : -1);
+    if(app.stop_io.load()) {
+      break;
+    }
+    if(!ready) {
+      ST_LOG_ERROR("pty_wait_readable: {}", ready.error().message());
+      app.io_failed.store(true);
+      wake_main(app);
+      break;
+    }
+    if(*ready) {
+      io_read(app);
+    }
+    flush_own(app, app.replies, app.keys);
+  }
+}
+
+// Step 1 of a frame, under the grid lock. No GL call, no window call, no pty write in here.
+[[nodiscard]] std::expected<void, std::error_code> snapshot_locked(App& app) {
+  const std::scoped_lock lock(app.grid_lock);
+  const st::RenderCursor cursor{.row = app.term.cursor_row, .col = app.term.cursor_col, .visible = app.term.modes.cursor_visible};
+  return st::renderer_snapshot(app.renderer, st::terminal_grid(app.term), app.term.styles, cursor);
 }
 
 [[nodiscard]] bool draw_frame(App& app) {
-  const st::RenderCursor cursor{.row = app.term.cursor_row, .col = app.term.cursor_col, .visible = app.term.modes.cursor_visible};
-  if(auto done = st::renderer_snapshot(app.renderer, st::terminal_grid(app.term), app.term.styles, cursor); !done) {
+  if(auto done = snapshot_locked(app); !done) {
     ST_LOG_ERROR("renderer_snapshot: {}", done.error().message());
     return false;
   }
@@ -288,38 +360,46 @@ void handle_key(App& app, const st::Event& event) {
   return apply_resize(app);
 }
 
-// Runs until the window is closed or the child ends. Returns false on a fatal error.
-[[nodiscard]] bool run(App& app) {
+// Main thread: runs until the window is closed or the child ends. Returns false on a fatal error.
+[[nodiscard]] bool event_loop(App& app) {
   while(app.running) {
-    flush_all(app);
-    // Drain window events before sleeping: xcb may already hold some that it read while
-    // drawing (the swap), and poll() on the socket would not wake for them.
-    if(!handle_window(app)) {
+    if(app.frame_dirty.exchange(false)) {    // before the wait: a wake after this stays pending
+      app.needs_draw = true;
+    }
+    if(app.needs_draw && !draw_frame(app)) {
       return false;
     }
-    if(app.needs_draw) {
-      if(!draw_frame(app)) {
-        return false;
-      }
-      continue;    // the draw may have queued events: drain again before sleeping
-    }
-    std::array<pollfd, 2> fds{};
-    fds.at(0) = {.fd = st::window_event_fd(app.win), .events = POLLIN, .revents = 0};
-    fds.at(1) = {.fd = st::pty_event_fd(app.pty), .events = POLLIN, .revents = 0};
-    // Wake up again soon to retry when the pty did not take everything.
-    const int timeout_ms = (app.keys.len != 0 || app.replies.len != 0) ? kRetryWriteMs : -1;
-    if(poll(fds.data(), fds.size(), timeout_ms) < 0) {
-      if(errno == EINTR) {
-        continue;
-      }
-      ST_LOG_ERROR("poll: {}", std::error_code(errno, std::generic_category()).message());
+    // Wake up again soon to retry when the pty did not take every key.
+    if(!handle_window(app, app.keys.len != 0 ? kRetryWriteMs : -1)) {
       return false;
     }
-    if((fds.at(1).revents & (POLLIN | POLLHUP | POLLERR)) != 0 && !read_pty(app)) {
+    flush_own(app, app.keys, app.replies);
+    if(app.io_failed.load()) {
       return false;
+    }
+    if(app.child_exited.load()) {
+      app.running = false;
+      app.child_closed = true;
     }
   }
   return true;
+}
+
+// Starts the IO thread, runs the main loop, then stops and joins the thread (also after an error).
+[[nodiscard]] bool run(App& app) {
+  if(auto done = st::thread_start(app.io_thread, io_main, &app); !done) {
+    ST_LOG_ERROR("thread_start: {}", done.error().message());
+    return false;
+  }
+  const bool clean = event_loop(app);
+  app.stop_io.store(true);
+  if(auto done = st::pty_wake(app.pty); !done) {
+    ST_LOG_ERROR("pty_wake: {}", done.error().message());    // the join below may wait for the next pty event
+  }
+  if(auto done = st::thread_join(app.io_thread); !done) {
+    ST_LOG_ERROR("thread_join: {}", done.error().message());
+  }
+  return clean;
 }
 
 }    // namespace

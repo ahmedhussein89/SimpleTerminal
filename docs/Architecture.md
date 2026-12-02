@@ -225,21 +225,32 @@ rasterizer, GPU context and renderer, and connects them. Loads config.
 `$SHELL` by default; Windows builds a stub, `main_stub.cpp`, until Phase 4). Startup order:
 reserve the arena, take the pty read buffer, open the font, window, GPU context and renderer
 (sized for the largest grid, 256 x 512 cells), then `terminal_init` (last, so that
-`terminal_resize` can rewind the arena), then spawn the child. The loop is single-threaded.
-Each turn: flush queued key bytes, handle all window events (Close, Expose, Key, Resize;
-this also catches events xcb read while drawing, which `poll()` would not see), draw and
-present one frame if anything changed (then start the turn again), else `poll()` on the X
-connection and the pty (no timeout; 5 ms while keys or replies wait for a full pty; only
-EINTR is retried), and read the pty (at most 16 reads of 64 KiB per wake, so a flood does not
-starve keys and frames), feed the parser and queue
-terminal replies for the child (key bytes and replies each have their own `Outbound`
-buffer, see 4.1). A burst
-of Resize events is applied once: cells = window pixels / cell size (at least 1, at most the
-limits above), `terminal_resize`, `pty_resize`, `renderer_resize`. Keys go through
-`key_encode` into the key buffer that is flushed to the pty. The loop ends on Close
-(the child is killed by `pty_close`) or on end of file from the pty (the app returns the
-child's exit code). No scrollback yet (0 lines; the UI is Phase 5). The app uses `poll()`
-itself because it is Linux-only for now; the Phase 3 threads replace this wait.
+`terminal_resize` can rewind the arena), then spawn the child. Two threads (see section 4):
+the main thread and the IO thread, started with `thread_start` just before the main loop.
+
+*IO thread* (`io_main`): `pty_wait_readable` (no timeout; 5 ms while a reply waits for a full
+pty), then the stop flag is checked after every return (pending data beats a wake). It reads
+the pty into the app's read buffer (at most 16 reads of 64 KiB per wake), and after each read
+takes the grid lock, feeds the parser, copies `terminal_take_reply` into `App.replies`, releases
+the lock and writes the replies under the pty write lock. After the reads it sets the atomic
+`frame_dirty` and calls `window_wake` once, so a flood wakes the main thread once per batch,
+not once per read. End of file sets `child_exited`, a fatal error `io_failed`; both also wake
+the main thread, and the thread leaves its loop.
+
+*Main thread* (`event_loop`): each turn collects `frame_dirty`, draws and presents one frame if
+anything changed (`snapshot_locked` takes the grid lock only for `renderer_snapshot`; the draw
+and present run without it), then `window_wait_events` (no timeout; 5 ms while keys wait for a
+full pty; it returns on X events and on the IO thread's `window_wake`), handles all window
+events (Close, Expose, Key, Resize) and flushes the key buffer. A burst of Resize events is
+applied once: cells = window pixels / cell size (at least 1, at most the limits above);
+`terminal_resize` and `pty_resize` run with the grid lock held, `renderer_resize` after the
+unlock (it makes GL calls). Keys go through `key_encode` (the `modes.app_cursor_keys` read takes
+the grid lock) into the key buffer that is flushed to the pty under the pty write lock; key bytes
+and replies each have their own `Outbound` buffer, see 4.1. The loop ends on Close
+(the child is killed by `pty_close`), on `child_exited` (the app returns the child's exit code) or
+on `io_failed`. Shutdown: set `stop_io`, `pty_wake`, `thread_join`, then close the renderer and
+the pty. No scrollback yet (0 lines; the UI is Phase 5). The render thread is the next step: for
+now the main thread calls `renderer_snapshot` and `renderer_draw` itself.
 
 **Headless driver (Linux only for now).** `src/app/headless_run.{hpp,cpp}`
 (library `st_headless_lib`) is the main loop without a window: `headless_run`
@@ -356,11 +367,11 @@ group bits of the event into the `xkb_state` (`xkb_state_update_mask`) and then 
 keysym and UTF-8 text from it, so no key-release tracking is needed and a modifier cannot get
 stuck when the focus is lost. The `mods` bits come from the same event bits (Shift, Control,
 Mod1 = Alt). A layout change after startup is not noticed (no XKB notify events yet). If the
-server has no XKB extension, the window still works but reports no Key events. To wait on
-the window and the pty together (single-threaded app, Phase 2), the app `poll()`s
-`window_event_fd` and `pty_event_fd`, then calls `window_wait_events` with timeout 0 until it
-returns fewer events than the array holds (xcb may have events queued that the fd does not
-show). Win32 has no such descriptor, so the Windows app waits another way (Phase 3/4).
+server has no XKB extension, the window still works but reports no Key events. The
+single-threaded Phase 2 app polled `window_event_fd` and `pty_event_fd` together; the threaded
+app does not: the main thread waits in `window_wait_events` (woken by `window_wake`) and the IO
+thread in `pty_wait_readable`. The two descriptor functions are Linux-only and no longer used by
+the app (Win32 has no such descriptor).
 xcb hands out `malloc`ed events and replies that the caller must `free`. That is
 allocation demanded by a system library API (section 3), so `window_xcb.cpp` calls
 `std::free` on exactly those pointers and nowhere else.
@@ -626,8 +637,8 @@ output pipe.
 
 ### 4.1 Who holds the lock, who writes the pty, who resizes
 
-Decided for Phase 3. The app is still single-threaded; the code already follows these
-rules and the IO and render threads must keep them.
+Decided for Phase 3. The IO thread is implemented in `src/app/main.cpp` and follows these
+rules; the render thread must keep them too.
 
 - **Grid lock.** One `std::mutex`, created and owned by the app (not by `core/` or the
   renderer). It protects the `Terminal`, `Grid`, `StyleTable` and scrollback. The IO
@@ -647,8 +658,8 @@ rules and the IO and render threads must keep them.
   write. A reply and a key sequence never interleave: a whole sequence that the pty takes in
   one `pty_write` is atomic under the mutex. If the pty is full (`EAGAIN`) and a write is
   partial, the buffer is marked `partial` and its rest must be written before the other
-  buffer writes anything (`flush_all` in `main.cpp`; with two threads the `partial` owner
-  state lives under the pty write mutex). The guarantee therefore holds per complete
+  buffer writes anything (`flush_own` in `main.cpp`: each thread flushes only its own buffer, and
+  reads the other buffer's `partial` flag only under the pty write mutex). The guarantee therefore holds per complete
   sequence. A buffer holding several queued sequences is treated as one unit, which is
   conservative.
 - **Resize.** `terminal_resize` (rewinds the arena, reallocates grids; scrollback is lost
